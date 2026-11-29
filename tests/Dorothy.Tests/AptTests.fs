@@ -620,7 +620,6 @@ type AptProviderTests() =
         Assert.That(outputFlag.GetProperty("type").ValueEquals("boolean"), Is.True)
         Assert.That(names requiredInputs, Is.EquivalentTo([| "connection"; "packages" |]))
         Assert.That(names required, Is.EquivalentTo([| "connection"; "packages"; "installedVersions"; "managedPackages" |]))
-        Assert.That(resources.GetProperty("keroosha:debian:Ufw").ValueKind, Is.EqualTo(JsonValueKind.Object))
 
     [<Test>]
     member _.``Combined provider Check accepts optional strict Docker bootstrap without host access``() =

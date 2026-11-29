@@ -146,7 +146,7 @@ The helper stages the resulting configuration tree—including removals—and va
 
 The adapter is F# and calls the installed `fail2ban-client`: native `-t` validation and `-v -d` configuration dumps retain Fail2Ban's includes, interpolation and regex grammar. It parses emitted literal data without evaluating it. Runtime getters use the lossless `-vvv` server-response diagnostics rather than the human-facing Beautifier output, which can truncate values such as fractional `dbpurgeage`. Status/get processes have a five-second deadline and one-second termination grace through Debian's `timeout`; transport failure stops the remaining getters.
 
-Our helper implementation must remain F#; introducing a Python bridge requires explicit prior agreement. This does not prohibit caller-supplied native Python actions or Python inside installed Fail2Ban/UFW packages.
+Our helper implementation must remain F#; introducing a Python bridge requires explicit prior agreement. This does not prohibit caller-supplied native Python actions or Python inside installed system packages.
 
 Ordinary jail/filter/command-action changes use native `reload --restart --all`. Startup changes (including socket, PID file, database and thread settings) and Python-source changes restart the daemon. The old service/endpoint is stopped before installing startup changes; the new endpoint and native state must become ready within a bounded deadline. Failed changes restore attributable previous files and daemon availability; interrupted mutation retries recover from the journal.
 

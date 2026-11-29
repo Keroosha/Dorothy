@@ -448,16 +448,13 @@ type DockerDslTests() =
         Assert.That(subsecondWaitContainer.WaitHealthy, Is.EqualTo(Some(TimeSpan.FromTicks(1L))))
 
     [<Test>]
-    member _.``Docker service CE coexists with UFW and shares its transport helper``() =
+    member _.``Docker service CE uses the shared port protocol builder``() =
         // Arrange
         let declaration =
             sshHost "docker-host" {
                 Address "192.0.2.10"
                 User "debian"
                 debian {
-                    ufw {
-                        allow { toPort 22; proto Tcp }
-                    }
                     docker {
                         container "api" {
                             image "registry.example.test/team/api:1.0"
@@ -474,12 +471,8 @@ type DockerDslTests() =
             }
 
         // Act / Assert
-        Assert.That(declaration.Ufw.IsSome, Is.True)
         Assert.That(declaration.Docker.IsSome, Is.True)
-        let firewall = declaration.Ufw.Value
         let dockerSpec = declaration.Docker.Value
-        let expectedFirewallRules: string list list = [ [ "allow"; "in"; "proto"; "tcp"; "to"; "any"; "port"; "22" ] ]
-        Assert.That(firewall.Rules, Is.EqualTo(box expectedFirewallRules))
         Assert.That(dockerSpec.Containers[0].PublishedPorts[0].Protocol, Is.EqualTo(Tcp))
         Assert.That(dockerSpec.Containers[0].PublishedPorts[0].HostPort, Is.EqualTo(8443))
 

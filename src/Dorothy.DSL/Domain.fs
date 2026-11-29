@@ -14,7 +14,6 @@ type AptSpec =
 type DebianSpec =
     {
         Packages: Map<string, string option>
-        Ufw: UfwSpec option
         Firewalld: FirewalldSpec option
         Traefik: TraefikSpec option
         Docker: DockerSpec option
@@ -30,7 +29,6 @@ type DebianSpec =
 [<RequireQualifiedAccess>]
 type DebianDeclaration =
     | AptPackages of AptSpec
-    | UfwConfiguration of UfwSpec
     | FirewalldConfiguration of FirewalldSpec
     | TraefikConfiguration of TraefikSpec
     | DockerConfiguration of DockerSpec
@@ -55,7 +53,6 @@ type HostSpec
         port: int,
         identityFile: string option,
         packages: Map<string, string option>,
-        ufw: UfwSpec option,
         firewalld: FirewalldSpec option,
         traefik: TraefikSpec option,
         docker: DockerSpec option,
@@ -73,7 +70,6 @@ type HostSpec
     member _.Port = port
     member _.IdentityFile = identityFile
     member _.Packages = packages
-    member _.Ufw = ufw
     member _.Firewalld = firewalld
     member _.Traefik = traefik
     member _.Docker = docker
@@ -179,12 +175,6 @@ module internal DomainValidation =
 
         validatePackages host.Packages
 
-        host.Ufw
-        |> Option.iter (fun ufw ->
-            if ufw.Enabled && ufw.DefaultOut <> UfwPolicy.Allow then
-                invalidArg
-                    "host"
-                    "An enabled UFW firewall must allow outbound traffic so the SSH connection can be maintained.")
 
     let mergePackages (packages: seq<PackageSpec>) =
         packages
@@ -236,8 +226,6 @@ type DebianBuilder() =
     member _.Yield(aptBlock: AptSpec) =
         [ DebianDeclaration.AptPackages aptBlock ]
 
-    member _.Yield(firewall: UfwSpec) =
-        [ DebianDeclaration.UfwConfiguration firewall ]
 
     member _.Yield(firewall: FirewalldSpec) =
         [ DebianDeclaration.FirewalldConfiguration firewall ]
@@ -270,8 +258,6 @@ type DebianBuilder() =
     member _.YieldFrom(aptBlocks: seq<AptSpec>) =
         aptBlocks |> Seq.map DebianDeclaration.AptPackages |> Seq.toList
 
-    member _.YieldFrom(firewalls: seq<UfwSpec>) =
-        firewalls |> Seq.map DebianDeclaration.UfwConfiguration |> Seq.toList
 
     member _.YieldFrom(firewalls: seq<FirewalldSpec>) =
         firewalls |> Seq.map DebianDeclaration.FirewalldConfiguration |> Seq.toList
@@ -308,15 +294,6 @@ type DebianBuilder() =
                 | DebianDeclaration.AptPackages block -> Some block
                 | _ -> None)
 
-        let firewall =
-            declarations
-            |> List.choose (function
-                | DebianDeclaration.UfwConfiguration value -> Some value
-                | _ -> None)
-            |> function
-                | [] -> None
-                | [ value ] -> Some value
-                | _ -> invalidArg "debian" "A Debian environment may declare UFW only once."
 
         let firewalld =
             declarations
@@ -325,8 +302,6 @@ type DebianBuilder() =
                 | [] -> None
                 | [ value ] -> Some value
                 | _ -> invalidArg "debian" "A Debian environment may declare firewalld only once."
-        if firewall.IsSome && firewalld.IsSome then
-            invalidArg "debian" "UFW and firewalld cannot be declared in the same Debian environment."
 
         let traefik =
             declarations
@@ -460,7 +435,6 @@ type DebianBuilder() =
         Debian
             {
                 Packages = DomainValidation.mergePackages packages
-                Ufw = firewall
                 Firewalld = firewalld
                 Traefik = traefik
                 Docker = docker
@@ -554,7 +528,6 @@ type HostBuilder(name: string) =
                 port,
                 identityFile,
                 debian.Packages,
-                debian.Ufw,
                 debian.Firewalld,
                 debian.Traefik,
                 debian.Docker,

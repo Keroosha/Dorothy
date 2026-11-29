@@ -21,7 +21,6 @@ module private FirewalldMixedDslConsumer =
     let hostService = service "mixed-unit" { exec "/bin/true" }
     let firewalldService = Defined.service "mixed-firewall-service" { servicePorts [ tcpPort 8443 ] }
     let userDescription = description "Legacy user description"
-    let alternate = ufw { reject { toPort 9443; proto Tcp } }
 
 module private FirewalldDeploymentFixture =
     let mutable host: HostSpec option = None
@@ -279,11 +278,10 @@ type FirewalldDeploymentTests() =
         Assert.That((FirewalldModel.parse legacy.Configuration).Ports, Does.Contain("80/tcp"))
 
     [<Test>]
-    member _.``Mixed DSL keeps legacy host service, user description and UFW reject resolvable``() =
+    member _.``Mixed DSL keeps legacy host service and user description resolvable``() =
         Assert.That(FirewalldMixedDslConsumer.hostService.Configuration, Does.Contain "ExecStart=/bin/true")
         Assert.That(FirewalldMixedDslConsumer.firewalldService.Value.Ports, Is.EquivalentTo ["8443/tcp"])
         Assert.That(FirewalldMixedDslConsumer.userDescription, Is.EqualTo(UserDescription "Legacy user description"))
-        Assert.That(FirewalldMixedDslConsumer.alternate.Rules, Does.Contain ["reject"; "in"; "proto"; "tcp"; "to"; "any"; "port"; "9443"])
 
     [<Test>]
     member _.``Public richRules accept only rules and rich forward-ports require a family``() =

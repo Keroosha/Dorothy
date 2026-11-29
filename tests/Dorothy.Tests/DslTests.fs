@@ -65,30 +65,15 @@ type DslTests() =
         let missingUser = fun () -> sshHost "sandbox" { Address "192.0.2.10"; debian { apt { "nginx" } } }
         let duplicateAddress = fun () -> sshHost "sandbox" { Address "192.0.2.10"; Address "192.0.2.11"; User "root"; debian { apt { "nginx" } } }
         let invalidPort = fun () -> sshHost "sandbox" { Address "192.0.2.10"; User "root"; Port 65536; debian { apt { "nginx" } } }
-        let unsafeFirewall = fun () ->
-            let host =
-                sshHost "sandbox" {
-                    Address "192.0.2.10"
-                    User "root"
-                    debian {
-                        ufw {
-                            DefaultOut Deny
-                            allow { toPort 22; proto Tcp }
-                        }
-                    }
-                }
-            Host.deploy host |> ignore
         // Act
         let missingUserAction = TestDelegate(fun () -> missingUser () |> ignore)
         let duplicateAddressAction = TestDelegate(fun () -> duplicateAddress () |> ignore)
         let invalidPortAction = TestDelegate(fun () -> invalidPort () |> ignore)
-        let unsafeFirewallAction = TestDelegate(fun () -> unsafeFirewall () |> ignore)
 
         // Assert
         Assert.Throws<ArgumentException>(missingUserAction) |> ignore
         Assert.Throws<ArgumentException>(duplicateAddressAction) |> ignore
         Assert.Throws<ArgumentException>(invalidPortAction) |> ignore
-        Assert.Throws<ArgumentException>(unsafeFirewallAction) |> ignore
 
     [<Test>]
     member _.``SSH host builder preserves defaults and optional identity``() =
@@ -151,117 +136,6 @@ type DslTests() =
                 swapfile { path "/var/swap"; size 128<MiB> }
             }
             |> ignore)) |> ignore
-
-    [<Test>]
-    member _.``UFW typed rules preserve ordered argv and expand TCP plus UDP``() =
-        // Arrange
-        let actual =
-            ufw {
-                allow {
-                    toPort 22
-                    proto Tcp
-                }
-                allow {
-                    direction Incoming
-                    inIface "eth0"
-                    fromAddress "203.0.113.9"
-                    fromPort 54321
-                    toAddress "192.0.2.10"
-                    toPort 8443
-                    proto Tcp
-                }
-                deny {
-                    direction Outgoing
-                    outIface "eth1"
-                    fromAddress "192.0.2.2"
-                    fromPort 12345
-                    toAddress "198.51.100.10"
-                    toPort 53
-                    proto Udp
-                }
-                allow {
-                    direction Routed
-                    inIface "wg0"
-                    outIface "eth0"
-                    fromAddress "10.0.0.0/8"
-                    fromPort 51820
-                    toAddress "203.0.113.7"
-                    toPort 443
-                    proto TcpAndUdp
-                }
-                reject {
-                    direction Routed
-                    inIface "wg1"
-                    toPort 8000
-                    proto Tcp
-                }
-                deny {
-                    direction Routed
-                    outIface "eth2"
-                    toPort 8080
-                }
-                reject {
-                    fromPort 49152
-                    toPort 65535
-                }
-            }
-        let expected: string list list = [
-            [ "allow"; "in"; "proto"; "tcp"; "to"; "any"; "port"; "22" ]
-            [ "allow"; "in"; "on"; "eth0"; "proto"; "tcp"; "from"; "203.0.113.9"; "port"; "54321"; "to"; "192.0.2.10"; "port"; "8443" ]
-            [ "deny"; "out"; "on"; "eth1"; "proto"; "udp"; "from"; "192.0.2.2"; "port"; "12345"; "to"; "198.51.100.10"; "port"; "53" ]
-            [ "route"; "allow"; "in"; "on"; "wg0"; "out"; "on"; "eth0"; "proto"; "tcp"; "from"; "10.0.0.0/8"; "port"; "51820"; "to"; "203.0.113.7"; "port"; "443" ]
-            [ "route"; "allow"; "in"; "on"; "wg0"; "out"; "on"; "eth0"; "proto"; "udp"; "from"; "10.0.0.0/8"; "port"; "51820"; "to"; "203.0.113.7"; "port"; "443" ]
-            [ "route"; "reject"; "in"; "on"; "wg1"; "proto"; "tcp"; "to"; "any"; "port"; "8000" ]
-            [ "route"; "deny"; "out"; "on"; "eth2"; "to"; "any"; "port"; "8080" ]
-            [ "reject"; "in"; "from"; "any"; "port"; "49152"; "to"; "any"; "port"; "65535" ]
-        ]
-
-        // Act
-        let actualRules = actual.Rules
-
-        // Assert
-        Assert.That(actualRules, Is.EqualTo(box expected))
-
-    [<Test>]
-    member _.``UFW rule builder rejects duplicates and direction interface conflicts``() =
-        // Arrange
-        let invalidRules: (string * (unit -> UfwSpec)) list = [
-            "duplicate direction", (fun () -> ufw { allow { direction Incoming; direction Outgoing } })
-            "duplicate source address", (fun () -> ufw { allow { fromAddress "192.0.2.1"; fromAddress "192.0.2.2" } })
-            "duplicate source port", (fun () -> ufw { allow { fromPort 1; fromPort 2 } })
-            "duplicate destination address", (fun () -> ufw { allow { toAddress "192.0.2.1"; toAddress "192.0.2.2" } })
-            "duplicate destination port", (fun () -> ufw { allow { toPort 1; toPort 2 } })
-            "duplicate protocol", (fun () -> ufw { allow { proto Tcp; proto Udp } })
-            "duplicate incoming interface", (fun () -> ufw { allow { inIface "eth0"; inIface "eth1" } })
-            "duplicate outgoing interface", (fun () -> ufw { allow { outIface "eth0"; outIface "eth1" } })
-            "incoming with outIface", (fun () -> ufw { allow { direction Incoming; outIface "eth0" } })
-            "outgoing with inIface", (fun () -> ufw { allow { direction Outgoing; inIface "eth0" } })
-        ]
-
-        // Act
-        let actions =
-            invalidRules
-            |> List.map (fun (_, build) -> TestDelegate(fun () -> build () |> ignore))
-
-        // Assert
-        for action in actions do Assert.Throws<ArgumentException>(action) |> ignore
-
-    [<Test>]
-    member _.``UFW raw rules tokenize safely and reject comments or shell syntax``() =
-        // Arrange
-        let valid = ufw { raw "allow in proto tcp to any port 443" }
-        let comment = fun () -> ufw { raw "allow in 443/tcp comment injected" }
-        let shell = fun () -> ufw { raw "allow in 443/tcp; reboot" }
-
-        // Act
-        let actualRules = valid.Rules
-        let commentAction = TestDelegate(fun () -> comment () |> ignore)
-        let shellAction = TestDelegate(fun () -> shell () |> ignore)
-
-        // Assert
-        Assert.That(actualRules, Is.EqualTo(box [ [ "allow"; "in"; "proto"; "tcp"; "to"; "any"; "port"; "443" ] ]))
-        Assert.Throws<ArgumentException>(commentAction) |> ignore
-        Assert.Throws<ArgumentException>(shellAction) |> ignore
 
     [<Test>]
     member _.``Traefik DSL builders retain typed entry point and router declarations``() =

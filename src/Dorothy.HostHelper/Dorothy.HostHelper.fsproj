@@ -30,7 +30,6 @@
     <Compile Include="Firewalld.fs" />
     <Compile Include="FirewalldDockerGate.fs" />
     <Compile Include="Apt.fs" />
-    <Compile Include="Ufw.fs" />
     <Compile Include="Traefik.fs" />
     <Compile Include="DockerEngine.fs" />
     <Compile Include="DockerJob.fs" />

@@ -135,46 +135,6 @@ module Program =
             }
         Host.deploy host |> ignore
 
-    let private createUfwScenario (config: Config) =
-        let port = int (configuredValue config "rulePort" "443")
-        let host =
-            sshHost "sandbox" {
-                Address "192.0.2.1"
-                User "root"
-                debian {
-                    ufw {
-                        DefaultIn Deny
-                        DefaultOut Allow
-                        Enabled true
-                        allow {
-                            toPort 22
-                            proto Tcp
-                        }
-                        allow {
-                            toPort port
-                            proto Tcp
-                        }
-                    }
-                }
-            }
-        Host.deploy host |> ignore
-
-    let private createUfwRawScenario () =
-        let host =
-            sshHost "sandbox" {
-                Address "192.0.2.1"
-                User "root"
-                debian {
-                    ufw {
-                        DefaultIn Deny
-                        DefaultOut Allow
-                        Enabled true
-                        allow { toPort 22; proto Tcp }
-                        raw "allow in 443/tcp comment injected"
-                    }
-                }
-            }
-        Host.deploy host |> ignore
 
     let private createUnknownSource () =
         let sourceHost =
@@ -404,8 +364,6 @@ module Program =
             match scenario with
             | "empty" -> ()
             | "apt" -> createAptScenario config
-            | "ufw" -> createUfwScenario config
-            | "ufw-raw" -> createUfwRawScenario ()
             | "traefik" -> createTraefikResource config
             | "tls" -> createTlsScenario certificateSummary
             | "seed-secret" -> ()
