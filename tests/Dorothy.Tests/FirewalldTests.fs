@@ -77,8 +77,7 @@ type FirewalldTests() =
         Assert.That(external.Ports, Is.EquivalentTo [ "8443/tcp"; "222/tcp"; "51280/udp"; "51821/udp" ])
 
     [<Test>]
-    member _.``Debian rejects competing firewalls and duplicate firewalld blocks``() =
-        Assert.Throws<ArgumentException>(fun () -> debian { ufw { }; firewalld { } } |> ignore) |> ignore
+    member _.``Debian rejects duplicate firewalld blocks``() =
         Assert.Throws<ArgumentException>(fun () -> debian { firewalld { }; firewalld { } } |> ignore) |> ignore
 
     [<Test>]

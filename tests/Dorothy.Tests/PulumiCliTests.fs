@@ -95,18 +95,6 @@ module private PulumiCliTestData =
             "managedPackages", stringArray (packages |> Map.toList |> List.map fst)
         ]
 
-    let private packageResource
-        (project: PulumiCliProject)
-        (parent: string)
-        (provider: string)
-        (id: string)
-        (name: string)
-        (packages: Map<string, string option>)
-        (dependencies: string list)
-        =
-        let urn = sprintf "urn:pulumi:%s::%s::keroosha:debian:AptPackageSet::%s" project.StackName project.ProjectName name
-        resource urn "keroosha:debian:AptPackageSet" (Some id) (Some parent) (Some provider) dependencies (aptInputs packages) (aptOutputs packages), urn
-
     let private initialResources (project: PulumiCliProject) =
         let checkpoint = project.ExportCheckpoint()
         let deploymentNode = checkpoint["deployment"]
@@ -129,67 +117,6 @@ module private PulumiCliTestData =
         let urn = sprintf "urn:pulumi:%s::%s::keroosha:debian:AptPackageSet::sandbox" project.StackName project.ProjectName
         resources.Add(resource urn "keroosha:debian:AptPackageSet" (Some "synthetic-apt-fixture") (Some stack) (Some provider) [] inputs outputs)
         project.ReplaceResources(resources)
-
-    let private ufwRules (port: int) =
-        let rule (values: seq<string>) = stringArray values
-        let result = JsonArray()
-        result.Add(rule [ "allow"; "in"; "proto"; "tcp"; "to"; "any"; "port"; "22" ])
-        result.Add(rule [ "allow"; "in"; "proto"; "tcp"; "to"; "any"; "port"; string port ])
-        result
-
-    let private ufwInputs (port: int) =
-        objectValue [
-            "connection", connection "192.0.2.1" "root"
-            "rules", ufwRules port
-            "enabled", boolValue true
-            "defaultIn", textValue "deny"
-            "defaultOut", textValue "allow"
-        ]
-
-    let private ufwOutputs (port: int) =
-        objectValue [
-            "connection", connection "192.0.2.1" "root"
-            "rules", ufwRules port
-            "enabled", boolValue true
-            "defaultIn", textValue "deny"
-            "defaultOut", textValue "allow"
-            "actualRules", stringArray [ "22/tcp ALLOW IN Anywhere"; sprintf "%d/tcp ALLOW IN Anywhere" port ]
-            "actualEnabled", boolValue true
-            "actualDefaultIn", textValue "deny"
-            "actualDefaultOut", textValue "allow"
-            "inSync", boolValue true
-        ]
-
-    let seedUfwState (project: PulumiCliProject) (oldRulePort: int) =
-        let resources = initialResources project
-        let stack = stackUrn project
-        let provider = providerUrn project + "::00000000-0000-0000-0000-000000000001"
-        let emptyPackages: Map<string, string option> = Map.empty
-        let mainPackage, mainUrn = packageResource project stack provider "synthetic-main-apt-fixture" "sandbox" emptyPackages []
-        let firewallPackages = Map.ofList [ "ufw", None ]
-        let firewallPackage, firewallPackageUrn =
-            packageResource project stack provider "synthetic-ufw-package-fixture" "sandbox-ufw-package" firewallPackages [ mainUrn ]
-        let firewallOutputsNode = firewallPackage["outputs"]
-        let firewallOutputs = firewallOutputsNode.AsObject()
-        let installedVersionsNode = firewallOutputs["installedVersions"]
-        let installedVersions = installedVersionsNode.AsObject()
-        installedVersions["ufw"] <- textValue "0.36.2-9"
-        let firewallUrn = sprintf "urn:pulumi:%s::%s::keroosha:debian:Ufw::sandbox" project.StackName project.ProjectName
-        let firewall =
-            resource
-                firewallUrn
-                "keroosha:debian:Ufw"
-                (Some "synthetic-ufw-fixture")
-                (Some stack)
-                (Some provider)
-                [ mainUrn; firewallPackageUrn ]
-                (ufwInputs oldRulePort)
-                (ufwOutputs oldRulePort)
-        resources.Add(mainPackage)
-        resources.Add(firewallPackage)
-        resources.Add(firewall)
-        project.ReplaceResources(resources)
-
 
     let private traefikInputs (backend: string) (adminPort: int) (certificateMap: JsonNode) =
         let router =
@@ -338,38 +265,24 @@ type PulumiCliTests() =
         Assert.That(result.ExitCode, Is.EqualTo(0), result.StandardOutput + result.StandardError)
 
     [<Test>]
-    member _.``Pulumi CLI preview shows UFW rule changes and identical policy is unchanged``() =
+    member _.``Pulumi CLI Check rejects invalid APT package without changing checkpoint``() =
         // Arrange
         use project = new PulumiCliProject()
-        project.SetConfig("scenario", "ufw")
-        project.SetConfig("rulePort", "443")
-        PulumiCliTestData.seedUfwState project 80
-
-        // Act
-        let changed = project.RunSuccess(PulumiCliTestData.previewArguments)
-        PulumiCliTestData.seedUfwState project 443
-        let unchanged = project.Run([ "preview"; "--stack"; project.StackName; "--expect-no-changes"; "--refresh=false"; "--color=never"; "--non-interactive" ])
-
-        // Assert
-        Assert.That(Regex.IsMatch(changed, "(?s)~\\s+rules(?:\\[\\d+\\])*\\s*:.*?\"?80\"?\\s*=>\\s*\"?443\"?"), Is.True, changed)
-        Assert.That(unchanged.ExitCode, Is.EqualTo(0), unchanged.StandardOutput + unchanged.StandardError)
-
-    [<Test>]
-    member _.``Pulumi CLI rejects raw UFW comment rule without changing checkpoint``() =
-        // Arrange
-        use project = new PulumiCliProject()
-        project.SetConfig("scenario", "ufw")
-        project.SetConfig("rulePort", "443")
-        PulumiCliTestData.seedUfwState project 80
+        project.SetConfig("scenario", "apt")
+        project.SetConfig("packages", "mc")
+        PulumiCliTestData.seedAptState project (Map.ofList [ "mc", None ])
         let before = project.ExportResources().ToJsonString()
-        project.SetConfig("scenario", "ufw-raw")
+        project.SetConfig("scenario", "apt-invalid")
 
         // Act
         let result = project.Run(PulumiCliTestData.previewArguments)
         let after = project.ExportResources().ToJsonString()
+        let output = result.StandardOutput + result.StandardError
 
         // Assert
-        Assert.That(result.ExitCode, Is.Not.EqualTo(0), result.StandardOutput + result.StandardError)
+        Assert.That(result.ExitCode, Is.Not.EqualTo(0), output)
+        Assert.That(output, Does.Contain("packages.Bad_Name"), output)
+        Assert.That(output, Does.Contain("Expected a valid Debian package name."), output)
         Assert.That(after, Is.EqualTo(before))
 
     [<Test>]

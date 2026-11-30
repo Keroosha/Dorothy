@@ -384,25 +384,6 @@ type FirewalldArgs() =
     [<Input("configuration", true)>]
     member val Configuration: Input<string> = Unchecked.defaultof<_> with get, set
 
-/// Native Pulumi arguments for keroosha:debian:Ufw.
-type UfwArgs() =
-    inherit ResourceArgs()
-
-    [<Input("connection", true)>]
-    member val Connection: Input<AptConnectionArgs> = Unchecked.defaultof<_> with get, set
-
-    [<Input("rules", true)>]
-    member val Rules: InputList<InputList<string>> = InputList<InputList<string>>() with get, set
-
-    [<Input("enabled", true)>]
-    member val Enabled: Input<bool> = Unchecked.defaultof<_> with get, set
-
-    [<Input("defaultIn", true)>]
-    member val DefaultIn: Input<string> = Unchecked.defaultof<_> with get, set
-
-    [<Input("defaultOut", true)>]
-    member val DefaultOut: Input<string> = Unchecked.defaultof<_> with get, set
-
 /// Native Pulumi arguments for keroosha:debian:SshdConfig.
 type SshdConfigArgs() =
     inherit ResourceArgs()
@@ -580,9 +561,6 @@ module private ProviderContract =
 
     [<Literal>]
     let PackageVersion = "0.1.0"
-
-    [<Literal>]
-    let UfwResourceToken = "keroosha:debian:Ufw"
 
     [<Literal>]
     let TraefikResourceToken = "keroosha:debian:Traefik"
@@ -779,84 +757,6 @@ type AptPackageSet(name: string, args: AptPackageSetArgs, options: CustomResourc
     member this.ManagedPackages
         with get () = this.managedPackages
         and private set value = this.managedPackages <- value
-
-/// Manages the owned UFW firewall on one SSH host.
-type UfwFirewall(name: string, args: UfwArgs, options: CustomResourceOptions) =
-    inherit CustomResource(ProviderContract.UfwResourceToken, name, args, options)
-
-    [<DefaultValue>]
-    val mutable private rules: Output<ImmutableArray<ImmutableArray<string>>>
-
-    [<DefaultValue>]
-    val mutable private enabled: Output<bool>
-
-    [<DefaultValue>]
-    val mutable private defaultIn: Output<string>
-
-    [<DefaultValue>]
-    val mutable private defaultOut: Output<string>
-
-    [<DefaultValue>]
-    val mutable private actualRules: Output<ImmutableArray<string>>
-
-    [<DefaultValue>]
-    val mutable private actualEnabled: Output<bool>
-
-    [<DefaultValue>]
-    val mutable private actualDefaultIn: Output<string>
-
-    [<DefaultValue>]
-    val mutable private actualDefaultOut: Output<string>
-
-    [<DefaultValue>]
-    val mutable private inSync: Output<bool>
-
-    new(name: string, args: UfwArgs) = UfwFirewall(name, args, ProviderContract.resourceOptions ())
-
-    [<Output("rules")>]
-    member this.Rules
-        with get () = this.rules
-        and private set value = this.rules <- value
-
-    [<Output("enabled")>]
-    member this.Enabled
-        with get () = this.enabled
-        and private set value = this.enabled <- value
-
-    [<Output("defaultIn")>]
-    member this.DefaultIn
-        with get () = this.defaultIn
-        and private set value = this.defaultIn <- value
-
-    [<Output("defaultOut")>]
-    member this.DefaultOut
-        with get () = this.defaultOut
-        and private set value = this.defaultOut <- value
-
-    [<Output("actualRules")>]
-    member this.ActualRules
-        with get () = this.actualRules
-        and private set value = this.actualRules <- value
-
-    [<Output("actualEnabled")>]
-    member this.ActualEnabled
-        with get () = this.actualEnabled
-        and private set value = this.actualEnabled <- value
-
-    [<Output("actualDefaultIn")>]
-    member this.ActualDefaultIn
-        with get () = this.actualDefaultIn
-        and private set value = this.actualDefaultIn <- value
-
-    [<Output("actualDefaultOut")>]
-    member this.ActualDefaultOut
-        with get () = this.actualDefaultOut
-        and private set value = this.actualDefaultOut <- value
-
-    [<Output("inSync")>]
-    member this.InSync
-        with get () = this.inSync
-        and private set value = this.inSync <- value
 
 /// Manages the complete ordered native sshd configuration body on one SSH host.
 type SshdConfigResource(name: string, args: SshdConfigArgs, options: CustomResourceOptions) =
@@ -1458,7 +1358,7 @@ module Host =
             AptPackageSet(name, args, options)
 
         let mainPackages =
-            let declared = host.Packages |> Map.remove "ufw" |> Map.remove "firewalld"
+            let declared = host.Packages |> Map.remove "firewalld"
 
             match host.Traefik with
             | Some _ ->
@@ -1712,53 +1612,6 @@ module Host =
             DockerJob(name, args, options) :> Resource
 
 
-        let firewallPackage =
-            if host.Ufw.IsSome || Map.containsKey "ufw" host.Packages then
-                let version = host.Packages |> Map.tryFind "ufw" |> Option.defaultValue None
-
-                Some(
-                    createAptPackageSet
-                        (host.Name + "-ufw-package")
-                        (Map.ofList [ "ufw", version ])
-                        [ mainApt :> Resource ]
-                        false
-                        false
-                )
-            else
-                None
-
-        let firewallResource =
-            match host.Ufw, firewallPackage with
-            | Some firewall, Some packageSet ->
-                let args = UfwArgs()
-                args.Connection <- Input<AptConnectionArgs>.op_Implicit connection
-
-                let ruleInputs =
-                    firewall.Rules
-                    |> List.map (fun rule -> InputList<string>.op_Implicit(rule |> List.toArray))
-                    |> List.toArray
-
-                args.Rules <- InputList<InputList<string>>.op_Implicit ruleInputs
-                args.Enabled <- Input<bool>.op_Implicit firewall.Enabled
-
-                let policyToken =
-                    function
-                    | UfwPolicy.Allow -> "allow"
-                    | UfwPolicy.Deny -> "deny"
-                    | UfwPolicy.Reject -> "reject"
-
-                args.DefaultIn <- Input<string>.op_Implicit(policyToken firewall.DefaultIn)
-                args.DefaultOut <- Input<string>.op_Implicit(policyToken firewall.DefaultOut)
-
-                Some(
-                    UfwFirewall(
-                        host.Name,
-                        args,
-                        ProviderContract.resourceOptionsWithDependencies [ mainApt :> Resource; packageSet :> Resource ]
-                    )
-                )
-            | None, _ -> None
-            | Some _, None -> invalidOp "A UFW declaration must have its APT prerequisite resource."
 
 
         let firewalldResources = Dictionary<FirewalldObjectSpec, Resource>()
@@ -1946,12 +1799,6 @@ module Host =
 
             let dependencies =
                 [ mainApt :> Resource ]
-                @ (firewallPackage
-                   |> Option.map (fun resource -> resource :> Resource)
-                   |> Option.toList)
-                @ (firewallResource
-                   |> Option.map (fun resource -> resource :> Resource)
-                   |> Option.toList)
                 @ dockerContainers
 
             let options = ProviderContract.resourceOptionsWithDependencies dependencies

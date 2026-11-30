@@ -638,14 +638,14 @@ module Firewalld =
     let interfaces values = Interfaces values
     let services values = Services values
     /// Legacy port syntax retained for existing callers.
-    let ports (values: (int * UfwProtocol) list) =
+    let ports (values: (int * PortProtocol) list) =
         values
         |> List.collect (fun (number, protocol) ->
             let protocols =
                 match protocol with
-                | UfwProtocol.Tcp -> [ "tcp" ]
-                | UfwProtocol.Udp -> [ "udp" ]
-                | UfwProtocol.TcpAndUdp -> [ "tcp"; "udp" ]
+                | PortProtocol.Tcp -> [ "tcp" ]
+                | PortProtocol.Udp -> [ "udp" ]
+                | PortProtocol.TcpAndUdp -> [ "tcp"; "udp" ]
             protocols |> List.map (fun protocolName -> sprintf "%d/%s" number protocolName))
         |> Ports
     /// Legacy string ranges retained for existing callers.

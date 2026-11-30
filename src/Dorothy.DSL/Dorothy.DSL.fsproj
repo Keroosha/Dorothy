@@ -8,7 +8,7 @@
     <ItemGroup>
         <Compile Include="AssemblyInfo.fs" />
         <Compile Include="Quantities.fs" />
-        <Compile Include="Ufw.fs" />
+        <Compile Include="PortProtocol.fs" />
         <Compile Include="FirewalldModel.fs" />
         <Compile Include="FirewalldGateModel.fs" />
         <Compile Include="TraefikPathModel.fs" />

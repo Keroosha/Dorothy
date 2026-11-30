@@ -92,19 +92,6 @@ type ProviderTests() =
             "connection", connection address "root"
             "packages", packages
         ]
-    let ufwInput (port: int) =
-        ProviderTestValues.inputMap [
-            "connection", connection "192.0.2.1" "root"
-            "rules", ProviderTestValues.array [
-                ProviderTestValues.array (
-                    [ "allow"; "in"; "proto"; "tcp"; "to"; "any"; "port"; string port ]
-                    |> List.map ProviderTestValues.string
-                )
-            ]
-            "enabled", ProviderTestValues.boolean true
-            "defaultIn", ProviderTestValues.string "deny"
-            "defaultOut", ProviderTestValues.string "allow"
-        ]
 
     let traefikInput (backend: string) (adminPort: int) =
         let router =
@@ -145,30 +132,6 @@ type ProviderTests() =
         Assert.That(hasPort, Is.True)
         Assert.That(port, Is.EqualTo(22.0))
         Assert.That((ProviderTestValues.mapContents response.Inputs["packages"]).ContainsKey("nginx"), Is.True)
-
-    [<Test>]
-    member _.``Provider Check rejects malformed UFW rule arguments``() =
-        // Arrange
-        let provider = DorothyProvider()
-        let invalidInputs =
-            ProviderTestValues.inputMap [
-                "connection", connection "192.0.2.1" "root"
-                "rules", ProviderTestValues.array [
-                    ProviderTestValues.array (
-                        [ "allow"; "in"; "443/tcp"; "comment"; "injected" ]
-                        |> List.map ProviderTestValues.string
-                    )
-                ]
-            ]
-
-        // Act
-        let response = check provider "keroosha:debian:Ufw" invalidInputs
-        let failures = response.Failures |> Seq.toList
-        let rejectedCommentToken = failures |> List.exists (fun failure -> failure.Property = "rules[0][3]")
-
-        // Assert
-        Assert.That(failures, Is.Not.Empty)
-        Assert.That(rejectedCommentToken, Is.True)
 
     [<Test>]
     member _.``Provider Check preserves nested unknown entry-point values``() =
@@ -216,29 +179,6 @@ type ProviderTests() =
         Assert.That(response.DetailedDiff.ContainsKey("packages[\"mc\"].version"), Is.True)
 
 
-    [<Test>]
-    member _.``Provider Diff reports a nested UFW port update``() =
-        // Arrange
-        let provider = DorothyProvider()
-        let oldInputs = ufwInput 80
-        let newInputs = ufwInput 443
-        let oldOutputs =
-            ProviderTestValues.inputMap [
-                "actualRules", ProviderTestValues.array [ ProviderTestValues.string "80/tcp ALLOW IN Anywhere" ]
-                "actualEnabled", ProviderTestValues.boolean true
-                "actualDefaultIn", ProviderTestValues.string "deny"
-                "actualDefaultOut", ProviderTestValues.string "allow"
-                "inSync", ProviderTestValues.boolean true
-            ]
-
-        // Act
-        let response = diff provider "keroosha:debian:Ufw" "owned-id" oldInputs oldOutputs newInputs
-
-        // Assert
-        Assert.That(response.Changes.HasValue, Is.True)
-        Assert.That(response.Changes.Value, Is.True)
-        Assert.That(response.Diffs.Contains("rules"), Is.True)
-        Assert.That(response.DetailedDiff.ContainsKey("rules[0][7]"), Is.True)
 
     [<Test>]
     member _.``Provider Diff reports nested Traefik router and admin-port changes``() =

@@ -183,7 +183,7 @@ type DockerPublishedPort =
     { HostAddress: string
       HostPort: int
       ContainerPort: int
-      Protocol: UfwProtocol }
+      Protocol: PortProtocol }
 
 type DockerHealthcheckCommand =
     | DockerExec of argv: string list
@@ -429,7 +429,7 @@ module internal DockerValidation =
         isWildcard leftAddress || isWildcard rightAddress || leftAddress.Equals(rightAddress)
 
     let private protocolsOverlap left right =
-        left = right || left = UfwProtocol.TcpAndUdp || right = UfwProtocol.TcpAndUdp
+        left = right || left = PortProtocol.TcpAndUdp || right = PortProtocol.TcpAndUdp
 
     let publishedPortsOverlap (left: DockerPublishedPort) (right: DockerPublishedPort) =
         left.HostPort = right.HostPort
@@ -789,9 +789,9 @@ type DockerContainerBuilder internal (name: string) =
             |> List.sortBy (fun port ->
                 let protocolOrder =
                     match port.Protocol with
-                    | UfwProtocol.Tcp -> 0
-                    | UfwProtocol.Udp -> 1
-                    | UfwProtocol.TcpAndUdp -> 2
+                    | PortProtocol.Tcp -> 0
+                    | PortProtocol.Udp -> 1
+                    | PortProtocol.TcpAndUdp -> 2
                 port.HostAddress, port.HostPort, protocolOrder, port.ContainerPort)
         DockerValidation.validateNoOverlappingPorts publishedPorts
 
