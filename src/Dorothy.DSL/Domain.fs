@@ -175,7 +175,6 @@ module internal DomainValidation =
 
         validatePackages host.Packages
 
-
     let mergePackages (packages: seq<PackageSpec>) =
         packages
         |> Seq.fold
@@ -226,7 +225,6 @@ type DebianBuilder() =
     member _.Yield(aptBlock: AptSpec) =
         [ DebianDeclaration.AptPackages aptBlock ]
 
-
     member _.Yield(firewall: FirewalldSpec) =
         [ DebianDeclaration.FirewalldConfiguration firewall ]
 
@@ -257,7 +255,6 @@ type DebianBuilder() =
 
     member _.YieldFrom(aptBlocks: seq<AptSpec>) =
         aptBlocks |> Seq.map DebianDeclaration.AptPackages |> Seq.toList
-
 
     member _.YieldFrom(firewalls: seq<FirewalldSpec>) =
         firewalls |> Seq.map DebianDeclaration.FirewalldConfiguration |> Seq.toList
@@ -293,7 +290,6 @@ type DebianBuilder() =
             |> List.choose (function
                 | DebianDeclaration.AptPackages block -> Some block
                 | _ -> None)
-
 
         let firewalld =
             declarations

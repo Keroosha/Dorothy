@@ -384,7 +384,6 @@ type FirewalldArgs() =
     [<Input("configuration", true)>]
     member val Configuration: Input<string> = Unchecked.defaultof<_> with get, set
 
-
 /// Native Pulumi arguments for keroosha:debian:SshdConfig.
 type SshdConfigArgs() =
     inherit ResourceArgs()
@@ -758,7 +757,6 @@ type AptPackageSet(name: string, args: AptPackageSetArgs, options: CustomResourc
     member this.ManagedPackages
         with get () = this.managedPackages
         and private set value = this.managedPackages <- value
-
 
 /// Manages the complete ordered native sshd configuration body on one SSH host.
 type SshdConfigResource(name: string, args: SshdConfigArgs, options: CustomResourceOptions) =

@@ -65,6 +65,7 @@ type DslTests() =
         let missingUser = fun () -> sshHost "sandbox" { Address "192.0.2.10"; debian { apt { "nginx" } } }
         let duplicateAddress = fun () -> sshHost "sandbox" { Address "192.0.2.10"; Address "192.0.2.11"; User "root"; debian { apt { "nginx" } } }
         let invalidPort = fun () -> sshHost "sandbox" { Address "192.0.2.10"; User "root"; Port 65536; debian { apt { "nginx" } } }
+
         // Act
         let missingUserAction = TestDelegate(fun () -> missingUser () |> ignore)
         let duplicateAddressAction = TestDelegate(fun () -> duplicateAddress () |> ignore)
@@ -74,6 +75,17 @@ type DslTests() =
         Assert.Throws<ArgumentException>(missingUserAction) |> ignore
         Assert.Throws<ArgumentException>(duplicateAddressAction) |> ignore
         Assert.Throws<ArgumentException>(invalidPortAction) |> ignore
+
+    [<Test>]
+    member _.``Host.deploy rejects an invalid HostSpec``() =
+        let invalidHost =
+            sshHost "" {
+                Address "192.0.2.10"
+                User "debian"
+                debian { apt { "nginx" } }
+            }
+        let action = TestDelegate(fun () -> Host.deploy invalidHost |> ignore)
+        Assert.Throws<ArgumentException>(action) |> ignore
 
     [<Test>]
     member _.``SSH host builder preserves defaults and optional identity``() =

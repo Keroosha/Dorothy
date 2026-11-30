@@ -95,7 +95,6 @@ module private PulumiCliTestData =
             "managedPackages", stringArray (packages |> Map.toList |> List.map fst)
         ]
 
-
     let private initialResources (project: PulumiCliProject) =
         let checkpoint = project.ExportCheckpoint()
         let deploymentNode = checkpoint["deployment"]
@@ -118,8 +117,6 @@ module private PulumiCliTestData =
         let urn = sprintf "urn:pulumi:%s::%s::keroosha:debian:AptPackageSet::sandbox" project.StackName project.ProjectName
         resources.Add(resource urn "keroosha:debian:AptPackageSet" (Some "synthetic-apt-fixture") (Some stack) (Some provider) [] inputs outputs)
         project.ReplaceResources(resources)
-
-
 
     let private traefikInputs (backend: string) (adminPort: int) (certificateMap: JsonNode) =
         let router =
@@ -266,6 +263,27 @@ type PulumiCliTests() =
 
         // Assert
         Assert.That(result.ExitCode, Is.EqualTo(0), result.StandardOutput + result.StandardError)
+
+    [<Test>]
+    member _.``Pulumi CLI Check rejects invalid APT package without changing checkpoint``() =
+        // Arrange
+        use project = new PulumiCliProject()
+        project.SetConfig("scenario", "apt")
+        project.SetConfig("packages", "mc")
+        PulumiCliTestData.seedAptState project (Map.ofList [ "mc", None ])
+        let before = project.ExportResources().ToJsonString()
+        project.SetConfig("scenario", "apt-invalid")
+
+        // Act
+        let result = project.Run(PulumiCliTestData.previewArguments)
+        let after = project.ExportResources().ToJsonString()
+        let output = result.StandardOutput + result.StandardError
+
+        // Assert
+        Assert.That(result.ExitCode, Is.Not.EqualTo(0), output)
+        Assert.That(output, Does.Contain("packages.Bad_Name"), output)
+        Assert.That(output, Does.Contain("Expected a valid Debian package name."), output)
+        Assert.That(after, Is.EqualTo(before))
 
     [<Test>]
     member _.``Pulumi CLI preview redacts TLS inputs and checkpoints their encrypted values``() =

@@ -135,6 +135,13 @@ module Program =
             }
         Host.deploy host |> ignore
 
+    let private createInvalidAptScenario () =
+        let packages = Dictionary<string, AptPackageArgs>()
+        packages.Add("Bad_Name", AptPackageArgs())
+        let args = AptPackageSetArgs()
+        args.Connection <- Input<AptConnectionArgs>.op_Implicit (connection ())
+        args.Packages <- InputMap<AptPackageArgs>.op_Implicit packages
+        AptPackageSet("sandbox", args) |> ignore
 
     let private createUnknownSource () =
         let sourceHost =
@@ -364,6 +371,7 @@ module Program =
             match scenario with
             | "empty" -> ()
             | "apt" -> createAptScenario config
+            | "apt-invalid" -> createInvalidAptScenario ()
             | "traefik" -> createTraefikResource config
             | "tls" -> createTlsScenario certificateSummary
             | "seed-secret" -> ()
