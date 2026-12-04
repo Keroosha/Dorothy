@@ -106,6 +106,8 @@ type KernelCmdlineTests() =
         host.Invoke "apply" parameters |> ignore
         Assert.That(host.Generations, Is.EqualTo 2)
         Assert.That(File.ReadAllText(host.Map "/etc/default/grub.d/10-foreign.cfg"), Is.EqualTo "# untouched\n")
+        File.AppendAllText(host.Map "/boot/grub/grub.cfg", "linux /vmlinuz-6.12\n")
+        Assert.That(boolean (host.Invoke "read" parameters) "inSync", Is.False)
         File.WriteAllText(host.Map "/boot/grub/grub.cfg", "linux /boot/memtest86+.bin\n")
         Assert.That(boolean (host.Invoke "read" parameters) "inSync", Is.False)
 
