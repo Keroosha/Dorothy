@@ -1361,6 +1361,11 @@ type HostContentResource(name: string, args: HostContentArgs, options: CustomRes
 type HostServiceResource(name: string, args: HostServiceArgs, options: CustomResourceOptions) =
     inherit CustomResource("keroosha:debian:Service", name, args, options)
 
+/// Resources and observable host state returned by deployment.
+type HostDeployment =
+    { Packages: AptPackageSet
+      RebootRequired: Output<bool> }
+
 module Host =
     let deploy (host: HostSpec) =
         DomainValidation.validateHostSpec host
@@ -1640,17 +1645,15 @@ module Host =
             |> ignore
         | None -> ()
 
-        match host.KernelCmdline with
-        | Some specification ->
-            let args = KernelCmdlineArgs()
-            args.Connection <- Input<AptConnectionArgs>.op_Implicit connection
-            args.Parameters <- InputList<string>.op_Implicit(List.toArray specification.Parameters)
-            KernelCmdline(
-                host.Name + "-kernel-cmdline",
-                args,
-                ProviderContract.resourceOptionsWithDependencies [ mainApt :> Resource ]
-            ) |> ignore
-        | None -> ()
+        let rebootRequired =
+            match host.KernelCmdline with
+            | Some specification ->
+                let args = KernelCmdlineArgs()
+                args.Connection <- Input<AptConnectionArgs>.op_Implicit connection
+                args.Parameters <- InputList<string>.op_Implicit(List.toArray specification.Parameters)
+                KernelCmdline(host.Name + "-kernel-cmdline", args,
+                    ProviderContract.resourceOptionsWithDependencies [ mainApt :> Resource ]).RebootRequired
+            | None -> Output.Create false
 
 
 
@@ -1874,4 +1877,4 @@ module Host =
             TraefikInstance(host.Name, args, options) |> ignore
         | None -> ()
 
-        mainApt
+        { Packages = mainApt; RebootRequired = rebootRequired }

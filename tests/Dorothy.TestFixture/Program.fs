@@ -104,7 +104,7 @@ module Program =
                         apt { "ca-certificates" }
                     }
                 }
-            let packageSet = Host.deploy sourceHost
+            let packageSet = (Host.deploy sourceHost).Packages
             let unknownPort =
                 packageSet.InstalledVersions.Apply<int>(
                     Func<ImmutableDictionary<string, string>, int>(fun _ -> 443)
@@ -152,7 +152,7 @@ module Program =
                     apt { "ca-certificates" }
                 }
             }
-        Host.deploy sourceHost
+        (Host.deploy sourceHost).Packages
 
     let private streamFactory (streamCreations: int ref) (streamDisposals: int ref) =
         let bytes =

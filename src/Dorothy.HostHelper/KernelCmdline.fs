@@ -15,12 +15,12 @@ module KernelCmdline =
     let private configurationPath = "/etc/default/grub.d/90-dorothy.cfg"
     let private updateGrubPath = "/usr/sbin/update-grub"
     let private mode = enum<UnixFileMode> 0o644
-    let private linuxLine = Regex(@"^\s*linux(?:efi|16)?\s+", RegexOptions.CultureInvariant)
+    let private linuxLine = Regex(@"^\s*linux\s+/(?:boot/)?vmlinuz-\S+\s", RegexOptions.CultureInvariant)
     let private tokens (text: string) = text.Split((null: char array), StringSplitOptions.RemoveEmptyEntries)
     let private run (environment: HostEnvironment) executable arguments =
         let result = environment.Run executable arguments None
         if result.ExitCode <> 0 then
-            raise (BackendError(sprintf "kernelCmdline: %s failed (exit %d): %s" executable result.ExitCode (result.Stderr.Trim())))
+            raise (BackendError("kernelCmdline: " + executable + " failed (exit " + string result.ExitCode + "): " + result.Stderr.Trim()))
         result.Stdout.Trim()
 
     let private requireGrub environment =
@@ -54,7 +54,6 @@ module KernelCmdline =
                 && run environment "stat" [ "-c"; "%u:%g:%a"; "--"; path ] = "0:0:644"
                 && bootEntriesInSync environment parameters
         let response = JsonObject()
-        response["exists"] <- JsonValue.Create exists
         response["inSync"] <- JsonValue.Create inSync
         response["rebootRequired"] <- JsonValue.Create rebootRequired
         response :> JsonNode
@@ -65,29 +64,32 @@ module KernelCmdline =
         KernelCmdlineConfiguration.validate parameters
         requireGrub environment
         let path = HostEnvironment.path environment configurationPath
+        Content.ensureSafePath path
+        if Directory.Exists path then invalidOp "Kernel command-line drop-in must be a regular file."
         match operation with
         | "read" -> snapshot environment parameters false
         | "apply" ->
-            let contents = KernelCmdlineConfiguration.render parameters
-            let previous = if File.Exists path then Some(File.ReadAllText path) else None
-            let changed = previous <> Some contents
-            if changed then
-                Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
-                HostFiles.atomicWrite path (Encoding.UTF8.GetBytes contents) mode
-            // The helper runs as root; explicitly normalize ownership even when only metadata drifted.
-            run environment "chown" [ "0:0"; "--"; path ] |> ignore
-            File.SetUnixFileMode(path, mode)
+            let bootPath = HostEnvironment.path environment "/boot/grub/grub.cfg"
+            Content.ensureSafePath bootPath
+            let backup target =
+                if File.Exists target then Some(File.ReadAllBytes target, File.GetUnixFileMode target) else None
+            let previous, savedBoot = backup path, backup bootPath
+            let restore target contents =
+                Content.ensureSafePath target
+                match contents with
+                | Some(bytes, permissions) -> HostFiles.atomicWrite target bytes permissions
+                | None -> File.Delete target
             try
-                if changed || not (bootEntriesInSync environment parameters) then regenerate environment
+                Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
+                HostFiles.atomicWrite path (KernelCmdlineConfiguration.render parameters |> Encoding.UTF8.GetBytes) mode
+                run environment "chown" [ "0:0"; "--"; path ] |> ignore
+                regenerate environment
                 if not (bootEntriesInSync environment parameters) then
-                    raise (BackendError "kernelCmdline: update-grub did not put every declared parameter on every Linux boot entry in /boot/grub/grub.cfg.")
-            with :? BackendError ->
-                // Restore the old declaration so retry also regenerates when parameters were removed.
-                if changed then
-                    match previous with
-                    | Some contents -> HostFiles.atomicWrite path (Encoding.UTF8.GetBytes contents) mode
-                    | None -> File.Delete path
-                reraise()
+                    raise (BackendError "kernelCmdline: update-grub omitted parameters from Debian kernel entries.")
+            with error ->
+                restore path previous
+                restore bootPath savedBoot
+                raise error
             snapshot environment parameters false
         | "delete" ->
             File.Delete path

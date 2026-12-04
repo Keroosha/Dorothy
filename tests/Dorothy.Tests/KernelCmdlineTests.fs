@@ -27,7 +27,7 @@ type private KernelCmdlineFakeHost(root: string) =
         File.WriteAllText(map "/proc/cmdline", "BOOT_IMAGE=/vmlinuz root=/dev/vda1 quiet\n")
         File.WriteAllText(map "/etc/default/grub", "GRUB_CMDLINE_LINUX=\"root=/dev/vda1\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n")
         File.WriteAllText(map "/etc/default/grub.d/10-foreign.cfg", "# untouched\n")
-        File.WriteAllText(map "/usr/sbin/update-grub", "#!/bin/sh\nset -eu\nroot=$1\n. \"$root/etc/default/grub\"\nif [ -f \"$root/etc/default/grub.d/90-dorothy.cfg\" ]; then . \"$root/etc/default/grub.d/90-dorothy.cfg\"; fi\nprintf '  linux /vmlinuz %s %s\\n\\tlinux /vmlinuz.old %s recovery\\n' \"$GRUB_CMDLINE_LINUX\" \"$GRUB_CMDLINE_LINUX_DEFAULT\" \"$GRUB_CMDLINE_LINUX\" > \"$root/boot/grub/grub.cfg\"\n")
+        File.WriteAllText(map "/usr/sbin/update-grub", "#!/bin/sh\nset -eu\nroot=$1\n. \"$root/etc/default/grub\"\nif [ -f \"$root/etc/default/grub.d/90-dorothy.cfg\" ]; then . \"$root/etc/default/grub.d/90-dorothy.cfg\"; fi\nprintf '  linux /vmlinuz-6.12 %s %s\\n\\tlinux /boot/vmlinuz-6.12 %s recovery\\nlinux /boot/memtest86+.bin\\n' \"$GRUB_CMDLINE_LINUX\" \"$GRUB_CMDLINE_LINUX_DEFAULT\" \"$GRUB_CMDLINE_LINUX\" > \"$root/boot/grub/grub.cfg\"\n")
     member _.Map path = map path
     member _.Generations = generations
     member _.FailGeneration with set value = failGeneration <- value
@@ -41,11 +41,14 @@ type private KernelCmdlineFakeHost(root: string) =
                 | "chown", [ "0:0"; "--"; _ ] -> owner <- "0:0"; success ""
                 | "stat", [ "-c"; "%u:%g:%a"; "--"; path ] -> success (owner + ":" + Convert.ToString(int (File.GetUnixFileMode path), 8))
                 | command, [] when command = map "/usr/sbin/update-grub" ->
+                    if File.Exists(map "/boot/grub/grub.cfg") then File.SetUnixFileMode(map "/boot/grub/grub.cfg", enum<UnixFileMode> 0o644)
                     generations <- generations + 1
-                    if failGeneration then { ExitCode = 1; Stdout = ""; Stderr = "fixture generation failure" }
+                    if failGeneration then
+                        File.WriteAllText(map "/boot/grub/grub.cfg", "# broken by updater\n")
+                        { ExitCode = 1; Stdout = ""; Stderr = "fixture generation failure" }
                     else
                         let result = HostEnvironment.system.Run "/bin/sh" [ command; root ] input
-                        if omitRecoveryParameters then File.AppendAllText(map "/boot/grub/grub.cfg", "linux /vmlinuz root=/dev/vda1 recovery\n")
+                        if omitRecoveryParameters then File.AppendAllText(map "/boot/grub/grub.cfg", "linux /vmlinuz-6.12 root=/dev/vda1 recovery\n")
                         result
                 | _ -> failwithf "Unexpected command: %s %A" executable arguments }
     member this.Invoke operation (parameters: string list) =
@@ -73,6 +76,12 @@ type KernelCmdlineTests() =
     [<TestCase("x\"y")>]
     [<TestCase("x$y")>]
     [<TestCase("x\\y")>]
+    [<TestCase("x;y")>]
+    [<TestCase("x`y")>]
+    [<TestCase("x#y")>]
+    [<TestCase("x&y")>]
+    [<TestCase("x|y")>]
+    [<TestCase("x(y)")>]
     member _.``DSL rejects forbidden parameter characters``(parameter: string) =
         Assert.Throws<ArgumentException>(fun () -> kernelCmdline { parameter } |> ignore) |> ignore
 
@@ -95,8 +104,10 @@ type KernelCmdlineTests() =
         Assert.That(boolean snapshot "inSync", Is.True)
         Assert.That(boolean snapshot "rebootRequired", Is.True)
         host.Invoke "apply" parameters |> ignore
-        Assert.That(host.Generations, Is.EqualTo 1)
+        Assert.That(host.Generations, Is.EqualTo 2)
         Assert.That(File.ReadAllText(host.Map "/etc/default/grub.d/10-foreign.cfg"), Is.EqualTo "# untouched\n")
+        File.WriteAllText(host.Map "/boot/grub/grub.cfg", "linux /boot/memtest86+.bin\n")
+        Assert.That(boolean (host.Invoke "read" parameters) "inSync", Is.False)
 
     [<Test>]
     member _.``Refresh observes file and metadata drift without repair and clears reboot after boot``() =
@@ -112,13 +123,13 @@ type KernelCmdlineTests() =
         Assert.That(boolean (host.Invoke "read" parameters) "inSync", Is.False)
         Assert.That(host.Owner, Is.EqualTo "1000:1000")
         host.Invoke "apply" parameters |> ignore
-        Assert.That(host.Generations, Is.EqualTo 1)
+        Assert.That(host.Generations, Is.EqualTo 2)
         File.WriteAllText(host.Map cfg, "# drift\n")
         Assert.That(boolean (host.Invoke "read" parameters) "inSync", Is.False)
         Assert.That(File.ReadAllText(host.Map cfg), Is.EqualTo "# drift\n")
         host.Invoke "apply" parameters |> ignore
         File.Delete(host.Map cfg)
-        Assert.That(boolean (host.Invoke "read" parameters) "exists", Is.False)
+        Assert.That(boolean (host.Invoke "read" parameters) "inSync", Is.False)
         host.Invoke "apply" parameters |> ignore
         Assert.That(boolean (host.Invoke "read" parameters) "inSync", Is.True)
 
@@ -147,46 +158,40 @@ type KernelCmdlineTests() =
             Assert.That(error.Message, Does.Contain "update-grub is missing")
         Assert.That(File.Exists(host.Map cfg), Is.False)
 
-    [<Test>]
-    member _.``Failed generation and incomplete recovery entries remain repairable``() =
+    [<TestCase(true)>]
+    [<TestCase(false)>]
+    member _.``Failed apply restores the drop-in and entire boot menu``(fail: bool) =
         use temporary = new TemporaryDirectory("dorothy-kernel-")
         let host = KernelCmdlineFakeHost temporary.Path
-        host.FailGeneration <- true
-        Assert.Throws<Dorothy.HostHelper.KernelCmdline.BackendError>(fun () -> host.Invoke "apply" parameters |> ignore) |> ignore
-        Assert.That(boolean (host.Invoke "read" parameters) "inSync", Is.False)
+        host.Invoke "apply" parameters |> ignore
+        let before = File.ReadAllBytes(host.Map "/boot/grub/grub.cfg")
+        let beforeCfg = File.ReadAllText(host.Map cfg)
+        File.SetUnixFileMode(host.Map "/boot/grub/grub.cfg", enum<UnixFileMode> 0o444)
+        host.FailGeneration <- fail
+        host.OmitRecoveryParameters <- not fail
+        Assert.Throws<Dorothy.HostHelper.KernelCmdline.BackendError>(fun () -> host.Invoke "apply" [ "audit=2" ] |> ignore) |> ignore
+        Assert.That(File.ReadAllBytes(host.Map "/boot/grub/grub.cfg") = before, Is.True)
+        Assert.That(int (File.GetUnixFileMode(host.Map "/boot/grub/grub.cfg")), Is.EqualTo 0o444)
+        Assert.That(File.ReadAllText(host.Map cfg), Is.EqualTo beforeCfg)
         host.FailGeneration <- false
-        host.OmitRecoveryParameters <- true
-        Assert.Throws<Dorothy.HostHelper.KernelCmdline.BackendError>(fun () -> host.Invoke "apply" parameters |> ignore) |> ignore
         host.OmitRecoveryParameters <- false
-        Assert.That(boolean (host.Invoke "apply" parameters) "inSync", Is.True)
-        host.FailGeneration <- true
-        Assert.Throws<Dorothy.HostHelper.KernelCmdline.BackendError>(fun () -> host.Invoke "delete" parameters |> ignore) |> ignore
-        host.FailGeneration <- false
-        host.Invoke "delete" parameters |> ignore
-        Assert.That(File.ReadAllText(host.Map "/boot/grub/grub.cfg"), Does.Not.Contain "audit=1")
+        File.SetUnixFileMode(host.Map "/boot/grub/grub.cfg", enum<UnixFileMode> 0o644)
+        Assert.That(boolean (host.Invoke "apply" []) "inSync", Is.True)
 
-    [<Test>]
-    member _.``Failed parameter removal retries generation instead of accepting stale boot entries``() =
+    [<TestCase(false)>]
+    [<TestCase(true)>]
+    member _.``Symlink drop-in or parent is refused for every operation``(parent: bool) =
         use temporary = new TemporaryDirectory("dorothy-kernel-")
         let host = KernelCmdlineFakeHost temporary.Path
-        host.Invoke "apply" parameters |> ignore
-        host.FailGeneration <- true
-        Assert.Throws<Dorothy.HostHelper.KernelCmdline.BackendError>(fun () -> host.Invoke "apply" [] |> ignore) |> ignore
-        Assert.That(boolean (host.Invoke "read" []) "inSync", Is.False)
-        host.FailGeneration <- false
-        host.Invoke "apply" [] |> ignore
-        Assert.That(File.ReadAllText(host.Map "/boot/grub/grub.cfg"), Does.Not.Contain "ipv6.disable=1")
-
-    [<Test>]
-    member _.``Backticks remain literal and updates replace only Dorothy parameters``() =
-        use temporary = new TemporaryDirectory("dorothy-kernel-")
-        let host = KernelCmdlineFakeHost temporary.Path
-        host.Invoke "apply" [ "literal=`printf-injection`" ] |> ignore
-        Assert.That(File.ReadAllText(host.Map "/boot/grub/grub.cfg"), Does.Contain "literal=`printf-injection`")
-        host.Invoke "apply" parameters |> ignore
-        Assert.That(File.ReadAllText(host.Map "/boot/grub/grub.cfg"), Does.Not.Contain "literal=")
-        host.Invoke "apply" [] |> ignore
-        Assert.That(File.ReadAllText(host.Map "/boot/grub/grub.cfg"), Does.Not.Contain "ipv6.disable=1")
+        let target = host.Map "/foreign"
+        File.WriteAllText(target, "untouched")
+        if parent then
+            Directory.Delete(host.Map "/etc/default/grub.d", true)
+            Directory.CreateSymbolicLink(host.Map "/etc/default/grub.d", temporary.Path) |> ignore
+        else File.CreateSymbolicLink(host.Map cfg, target) |> ignore
+        for operation in [ "read"; "apply"; "delete" ] do
+            Assert.Catch(fun () -> host.Invoke operation parameters |> ignore) |> ignore
+        Assert.That(File.ReadAllText target, Is.EqualTo "untouched")
 
     [<Test>]
     member _.``Provider refresh recomputes reboot output without scheduling repeated updates``() =
@@ -195,7 +200,7 @@ type KernelCmdlineTests() =
         let backend _ operation values _ =
             let node = host.Invoke operation values
             Task.FromResult<KernelCmdlineBackend.Snapshot>(
-                { Exists = boolean node "exists"; InSync = boolean node "inSync"; RebootRequired = boolean node "rebootRequired" })
+                { InSync = boolean node "inSync"; RebootRequired = boolean node "rebootRequired" })
         let provider = KernelCmdlineProvider backend
         let map entries =
             entries |> Seq.map (fun (key, value) -> System.Collections.Generic.KeyValuePair(key, value))

@@ -5,8 +5,7 @@ open System.Threading
 
 module KernelCmdlineBackend =
     type Snapshot =
-        { Exists: bool
-          InSync: bool
+        { InSync: bool
           RebootRequired: bool }
 
     let invoke (connection: SshConnection) (operation: string) (parameters: string list) (ct: CancellationToken) =
@@ -19,7 +18,6 @@ module KernelCmdlineBackend =
             let! output = SshTransport.runHelper connection "kernel-cmdline" "GRUB kernel command line" (request.ToJsonString()) ct
             let response = JsonNode.Parse output
             return
-                { Exists = response["exists"].GetValue<bool>()
-                  InSync = response["inSync"].GetValue<bool>()
+                { InSync = response["inSync"].GetValue<bool>()
                   RebootRequired = response["rebootRequired"].GetValue<bool>() }
         }

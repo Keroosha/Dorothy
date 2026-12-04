@@ -27,12 +27,12 @@
     <Compile Include="Provider/DockerJobProvider.fs" />
     <Compile Include="Provider/SwapfileProvider.fs" />
     <Compile Include="Provider/SysctlProvider.fs" />
-    <Compile Include="Provider/KernelCmdlineProvider.fs" />
     <Compile Include="Provider/SshdProvider.fs" />
     <Compile Include="Provider/Fail2BanProvider.fs" />
     <Compile Include="Provider/UsersProvider.fs" />
     <Compile Include="Provider/SudoProvider.fs" />
     <Compile Include="Provider/ContentServicesProvider.fs" />
+    <Compile Include="Provider/KernelCmdlineProvider.fs" />
     <Compile Include="Provider/Provider.fs" />
     <Compile Include="Provider/Program.fs" />
     <Content Include="Provider/helper/**/keroosha-iac-helper">
