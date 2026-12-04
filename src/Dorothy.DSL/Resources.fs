@@ -383,6 +383,13 @@ type SysctlArgs() =
     member val Connection: Input<AptConnectionArgs> = Unchecked.defaultof<_> with get, set
     [<Input("settings", true)>]
     member val Settings: InputMap<InputList<string>> = InputMap<InputList<string>>() with get, set
+/// Native Pulumi arguments for the host's GRUB kernel boot parameters.
+type KernelCmdlineArgs() =
+    inherit ResourceArgs()
+    [<Input("connection", true)>]
+    member val Connection: Input<AptConnectionArgs> = Unchecked.defaultof<_> with get, set
+    [<Input("parameters", true)>]
+    member val Parameters: InputList<string> = InputList<string>() with get, set
 
 /// Arguments shared by an independently owned firewalld zone or policy.
 type FirewalldArgs() =
@@ -754,6 +761,24 @@ type Sysctl(name: string, args: SysctlArgs, options: CustomResourceOptions) =
     member this.InSync
         with get () = this.inSync
         and private set value = this.inSync <- value
+
+/// Manages GRUB boot parameters without rebooting the host.
+type KernelCmdline(name: string, args: KernelCmdlineArgs, options: CustomResourceOptions) =
+    inherit CustomResource("keroosha:debian:KernelCmdline", name, args, options)
+    [<DefaultValue>]
+    val mutable private inSync: Output<bool>
+    [<DefaultValue>]
+    val mutable private rebootRequired: Output<bool>
+    new(name: string, args: KernelCmdlineArgs) = KernelCmdline(name, args, ProviderContract.resourceOptions ())
+    [<Output("inSync")>]
+    member this.InSync
+        with get () = this.inSync
+        and private set value = this.inSync <- value
+    /// True until the running kernel has every declared parameter; reboot manually.
+    [<Output("rebootRequired")>]
+    member this.RebootRequired
+        with get () = this.rebootRequired
+        and private set value = this.rebootRequired <- value
 
 /// Manages the owned APT package set on one SSH host.
 type AptPackageSet(name: string, args: AptPackageSetArgs, options: CustomResourceOptions) =
@@ -1336,6 +1361,11 @@ type HostContentResource(name: string, args: HostContentArgs, options: CustomRes
 type HostServiceResource(name: string, args: HostServiceArgs, options: CustomResourceOptions) =
     inherit CustomResource("keroosha:debian:Service", name, args, options)
 
+/// Resources and observable host state returned by deployment.
+type HostDeployment =
+    { Packages: AptPackageSet
+      RebootRequired: Output<bool> }
+
 module Host =
     let deploy (host: HostSpec) =
         DomainValidation.validateHostSpec host
@@ -1615,6 +1645,16 @@ module Host =
             |> ignore
         | None -> ()
 
+        let rebootRequired =
+            match host.KernelCmdline with
+            | Some specification ->
+                let args = KernelCmdlineArgs()
+                args.Connection <- Input<AptConnectionArgs>.op_Implicit connection
+                args.Parameters <- InputList<string>.op_Implicit(List.toArray specification.Parameters)
+                KernelCmdline(host.Name + "-kernel-cmdline", args,
+                    ProviderContract.resourceOptionsWithDependencies [ mainApt :> Resource ]).RebootRequired
+            | None -> Output.Create false
+
 
 
         let dockerEngine =
@@ -1837,4 +1877,4 @@ module Host =
             TraefikInstance(host.Name, args, options) |> ignore
         | None -> ()
 
-        mainApt
+        { Packages = mainApt; RebootRequired = rebootRequired }

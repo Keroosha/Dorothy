@@ -19,6 +19,7 @@ type DebianSpec =
         Docker: DockerSpec option
         Swapfile: SwapfileSpec option
         Sysctl: SysctlSpec option
+        KernelCmdline: KernelCmdlineSpec option
         Sshd: SshdSpec option
         Fail2Ban: Fail2BanSpec option
         Users: UsersSpec option
@@ -35,6 +36,7 @@ type DebianDeclaration =
     | DockerConfiguration of DockerSpec
     | SwapfileConfiguration of SwapfileSpec
     | SysctlConfiguration of SysctlSpec
+    | KernelCmdlineConfiguration of KernelCmdlineSpec
     | SshdConfiguration of SshdSpec
     | Fail2BanConfiguration of Fail2BanInputSpec
     | UsersConfiguration of UsersSpec
@@ -60,6 +62,7 @@ type HostSpec
         docker: DockerSpec option,
         swapfile: SwapfileSpec option,
         sysctl: SysctlSpec option,
+        kernelCmdline: KernelCmdlineSpec option,
         sshd: SshdSpec option,
         fail2ban: Fail2BanSpec option,
         users: UsersSpec option,
@@ -78,6 +81,7 @@ type HostSpec
     member _.Docker = docker
     member _.Swapfile = swapfile
     member _.Sysctl = sysctl
+    member _.KernelCmdline = kernelCmdline
     member _.Sshd = sshd
     member _.Fail2Ban = fail2ban
     member _.Users = users
@@ -243,6 +247,8 @@ type DebianBuilder() =
 
     member _.Yield(sysctl: SysctlSpec) =
         [ DebianDeclaration.SysctlConfiguration sysctl ]
+    member _.Yield(configuration: KernelCmdlineSpec) =
+        [ DebianDeclaration.KernelCmdlineConfiguration configuration ]
 
     member _.Yield(sshd: SshdSpec) =
         [ DebianDeclaration.SshdConfiguration sshd ]
@@ -276,6 +282,8 @@ type DebianBuilder() =
         swapfiles |> Seq.map DebianDeclaration.SwapfileConfiguration |> Seq.toList
     member _.YieldFrom(configurations: seq<SysctlSpec>) =
         configurations |> Seq.map DebianDeclaration.SysctlConfiguration |> Seq.toList
+    member _.YieldFrom(configurations: seq<KernelCmdlineSpec>) =
+        configurations |> Seq.map DebianDeclaration.KernelCmdlineConfiguration |> Seq.toList
     member _.YieldFrom(users: seq<UsersSpec>) = users |> Seq.map DebianDeclaration.UsersConfiguration |> Seq.toList
     member _.YieldFrom(sudos: seq<SudoSpec>) = sudos |> Seq.map DebianDeclaration.SudoConfiguration |> Seq.toList
 
@@ -345,6 +353,13 @@ type DebianBuilder() =
                 | [] -> None
                 | [ value ] -> Some value
                 | _ -> invalidArg "debian" "A Debian environment may declare sysctl only once."
+        let kernelCmdline =
+            declarations
+            |> List.choose (function DebianDeclaration.KernelCmdlineConfiguration value -> Some value | _ -> None)
+            |> function
+                | [] -> None
+                | [ value ] -> Some value
+                | _ -> invalidArg "debian" "A Debian environment may declare kernelCmdline only once."
 
         let sshd =
             declarations
@@ -453,6 +468,7 @@ type DebianBuilder() =
                 Docker = docker
                 Swapfile = swapfile
                 Sysctl = sysctl
+                KernelCmdline = kernelCmdline
                 Sshd = sshd
                 Fail2Ban = fail2ban
                 Users = users
@@ -547,6 +563,7 @@ type HostBuilder(name: string) =
                 debian.Docker,
                 debian.Swapfile,
                 debian.Sysctl,
+                debian.KernelCmdline,
                 debian.Sshd,
                 debian.Fail2Ban,
                 debian.Users,

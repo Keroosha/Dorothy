@@ -14,7 +14,7 @@ open System.Runtime.CompilerServices
 [<assembly: InternalsVisibleTo("Dorothy.Tests")>]
 do ()
 
-module private HostResourceInputs =
+module internal HostResourceInputs =
     let contentToken = "keroosha:debian:Content"
     let serviceToken = "keroosha:debian:Service"
     let isService token =
