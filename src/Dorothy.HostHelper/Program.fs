@@ -44,7 +44,7 @@ module private FirewalldNftTable =
 
 module Program =
     let private usage () =
-        Console.Error.WriteLine("Usage: keroosha-iac-helper apt|firewalld|firewalld-recover|firewalld-recover-boot|firewalld-recover-postboot|firewalld-docker-ready|firewalld-docker-gate NAME PRIORITY INGRESS EGRESS|traefik-capabilities|traefik-v2|docker|docker-job|sshd|fail2ban|users|sudo|content|service|swapfile|--version")
+        Console.Error.WriteLine("Usage: keroosha-iac-helper apt|firewalld|firewalld-recover|firewalld-recover-boot|firewalld-recover-postboot|firewalld-docker-ready|firewalld-docker-gate NAME PRIORITY INGRESS EGRESS|traefik-capabilities|traefik-v2|docker|docker-job|sshd|fail2ban|users|sudo|content|service|swapfile|sysctl|--version")
         64
 
     // A disconnected provider must not leave an external command holding the
@@ -74,6 +74,7 @@ module Program =
         | "docker" -> DockerEngine.handle HostEnvironment.system request
         | "docker-job" -> DockerJob.handle HostEnvironment.system request
         | "swapfile" -> Swapfile.handle HostEnvironment.system request
+        | "sysctl" -> Sysctl.handle HostEnvironment.system request
         | "sshd" -> Sshd.handle HostEnvironment.system request
         | "fail2ban" -> Fail2Ban.handle HostEnvironment.system request
         | "users" -> Users.handle HostEnvironment.system request
@@ -114,6 +115,7 @@ module Program =
             | :? DockerEngine.BackendError as backendError -> Some backendError.Message
             | :? DockerJob.BackendError as backendError -> Some backendError.Message
             | :? Swapfile.BackendError as backendError -> Some backendError.Message
+            | :? Sysctl.BackendError as backendError -> Some backendError.Message
             | :? Sshd.BackendError as backendError -> Some backendError.Message
             | :? Fail2Ban.BackendError as backendError -> Some backendError.Message
             | :? Users.BackendError as backendError -> Some backendError.Message
@@ -227,7 +229,7 @@ module Program =
             usage ()
         else
             match arguments[0] with
-            | command when command = "apt" || command = "firewalld" || command = "traefik" || command = "traefik-v2" || command = "docker" || command = "docker-job" || command = "swapfile" || command = "sshd" || command = "fail2ban" || command = "users" || command = "sudo" || command = "content" || command = "service" ->
+            | command when command = "apt" || command = "firewalld" || command = "traefik" || command = "traefik-v2" || command = "docker" || command = "docker-job" || command = "swapfile" || command = "sysctl" || command = "sshd" || command = "fail2ban" || command = "users" || command = "sudo" || command = "content" || command = "service" ->
                 try
                     verifyGlobalization ()
                     let requestText = Console.In.ReadToEnd()

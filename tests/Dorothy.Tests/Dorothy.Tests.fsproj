@@ -51,6 +51,7 @@
     <Compile Include="DockerJobTests.fs" />
     <Compile Include="DockerJobDeploymentTests.fs" />
     <Compile Include="SwapfileTests.fs" />
+    <Compile Include="SysctlTests.fs" />
     <Compile Include="SshdTests.fs" />
     <Compile Include="Fail2BanTests.fs" />
     <Compile Include="SshProviderTests.fs" />

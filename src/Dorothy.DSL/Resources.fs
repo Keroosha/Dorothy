@@ -376,6 +376,14 @@ type SwapfileArgs() =
     [<Input("sizeMiB", true)>]
     member val SizeMiB: Input<int> = Unchecked.defaultof<_> with get, set
 
+/// Native arguments for the host's single managed sysctl.d file.
+type SysctlArgs() =
+    inherit ResourceArgs()
+    [<Input("connection", true)>]
+    member val Connection: Input<AptConnectionArgs> = Unchecked.defaultof<_> with get, set
+    [<Input("settings", true)>]
+    member val Settings: InputMap<string> = InputMap<string>() with get, set
+
 /// Arguments shared by an independently owned firewalld zone or policy.
 type FirewalldArgs() =
     inherit ResourceArgs()
@@ -571,6 +579,8 @@ module private ProviderContract =
     [<Literal>]
     let SwapfileResourceToken = "keroosha:debian:Swapfile"
     [<Literal>]
+    let SysctlResourceToken = "keroosha:debian:Sysctl"
+    [<Literal>]
     let UsersResourceToken = "keroosha:debian:Users"
 
     [<Literal>]
@@ -729,6 +739,17 @@ type Swapfile(name: string, args: SwapfileArgs, options: CustomResourceOptions) 
 
     new(name: string, args: SwapfileArgs) = Swapfile(name, args, ProviderContract.resourceOptions ())
 
+    [<Output("inSync")>]
+    member this.InSync
+        with get () = this.inSync
+        and private set value = this.inSync <- value
+
+/// Persists and applies kernel parameters; deletion does not reset their live values.
+type Sysctl(name: string, args: SysctlArgs, options: CustomResourceOptions) =
+    inherit CustomResource(ProviderContract.SysctlResourceToken, name, args, options)
+    [<DefaultValue>]
+    val mutable private inSync: Output<bool>
+    new(name: string, args: SysctlArgs) = Sysctl(name, args, ProviderContract.resourceOptions())
     [<Output("inSync")>]
     member this.InSync
         with get () = this.inSync
@@ -1580,6 +1601,17 @@ module Host =
                 args,
                 ProviderContract.resourceOptionsWithDependencies [ packageSet :> Resource ]
             )
+            |> ignore
+        | None -> ()
+
+        match host.Sysctl with
+        | Some specification ->
+            let args = SysctlArgs()
+            args.Connection <- Input<AptConnectionArgs>.op_Implicit connection
+            let settings = Dictionary<string, string>(StringComparer.Ordinal)
+            for KeyValue(key, value) in specification.Settings do settings.Add(key, value)
+            args.Settings <- InputMap<string>.op_Implicit settings
+            Sysctl(host.Name + "-sysctl", args, ProviderContract.resourceOptionsWithDependencies [ mainApt :> Resource ])
             |> ignore
         | None -> ()
 

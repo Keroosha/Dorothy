@@ -18,6 +18,7 @@ type DebianSpec =
         Traefik: TraefikSpec option
         Docker: DockerSpec option
         Swapfile: SwapfileSpec option
+        Sysctl: SysctlSpec option
         Sshd: SshdSpec option
         Fail2Ban: Fail2BanSpec option
         Users: UsersSpec option
@@ -33,6 +34,7 @@ type DebianDeclaration =
     | TraefikConfiguration of TraefikSpec
     | DockerConfiguration of DockerSpec
     | SwapfileConfiguration of SwapfileSpec
+    | SysctlConfiguration of SysctlSpec
     | SshdConfiguration of SshdSpec
     | Fail2BanConfiguration of Fail2BanInputSpec
     | UsersConfiguration of UsersSpec
@@ -57,6 +59,7 @@ type HostSpec
         traefik: TraefikSpec option,
         docker: DockerSpec option,
         swapfile: SwapfileSpec option,
+        sysctl: SysctlSpec option,
         sshd: SshdSpec option,
         fail2ban: Fail2BanSpec option,
         users: UsersSpec option,
@@ -74,6 +77,7 @@ type HostSpec
     member _.Traefik = traefik
     member _.Docker = docker
     member _.Swapfile = swapfile
+    member _.Sysctl = sysctl
     member _.Sshd = sshd
     member _.Fail2Ban = fail2ban
     member _.Users = users
@@ -237,6 +241,9 @@ type DebianBuilder() =
     member _.Yield(swapfile: SwapfileSpec) =
         [ DebianDeclaration.SwapfileConfiguration swapfile ]
 
+    member _.Yield(sysctl: SysctlSpec) =
+        [ DebianDeclaration.SysctlConfiguration sysctl ]
+
     member _.Yield(sshd: SshdSpec) =
         [ DebianDeclaration.SshdConfiguration sshd ]
 
@@ -267,6 +274,8 @@ type DebianBuilder() =
 
     member _.YieldFrom(swapfiles: seq<SwapfileSpec>) =
         swapfiles |> Seq.map DebianDeclaration.SwapfileConfiguration |> Seq.toList
+    member _.YieldFrom(configurations: seq<SysctlSpec>) =
+        configurations |> Seq.map DebianDeclaration.SysctlConfiguration |> Seq.toList
     member _.YieldFrom(users: seq<UsersSpec>) = users |> Seq.map DebianDeclaration.UsersConfiguration |> Seq.toList
     member _.YieldFrom(sudos: seq<SudoSpec>) = sudos |> Seq.map DebianDeclaration.SudoConfiguration |> Seq.toList
 
@@ -328,6 +337,14 @@ type DebianBuilder() =
                 | [] -> None
                 | [ value ] -> Some value
                 | _ -> invalidArg "debian" "A Debian environment may declare a swapfile only once."
+
+        let sysctl =
+            declarations
+            |> List.choose (function DebianDeclaration.SysctlConfiguration value -> Some value | _ -> None)
+            |> function
+                | [] -> None
+                | [ value ] -> Some value
+                | _ -> invalidArg "debian" "A Debian environment may declare sysctl only once."
 
         let sshd =
             declarations
@@ -435,6 +452,7 @@ type DebianBuilder() =
                 Traefik = traefik
                 Docker = docker
                 Swapfile = swapfile
+                Sysctl = sysctl
                 Sshd = sshd
                 Fail2Ban = fail2ban
                 Users = users
@@ -528,6 +546,7 @@ type HostBuilder(name: string) =
                 debian.Traefik,
                 debian.Docker,
                 debian.Swapfile,
+                debian.Sysctl,
                 debian.Sshd,
                 debian.Fail2Ban,
                 debian.Users,
