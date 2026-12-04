@@ -40,6 +40,8 @@
     <Compile Include="Users.fs" />
     <Compile Include="Sudo.fs" />
     <Compile Include="Content.fs" />
+    <Compile Include="../Dorothy.DSL/SysctlModel.fs" Link="SysctlModel.fs" />
+    <Compile Include="Sysctl.fs" />
     <Compile Include="Services.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
