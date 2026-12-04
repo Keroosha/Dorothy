@@ -15,8 +15,9 @@ module SysctlModel =
                 invalidArg name "Sysctl keys and values must be nonempty and contain no whitespace or '='."
         validate "key" key
         validate "value" value
-        if key.Contains('/') || key.Split('.') |> Array.exists String.IsNullOrEmpty then
-            invalidArg "key" "Sysctl keys must use nonempty dotted components, not '/'."
+        if key.StartsWith('-') || key |> Seq.exists (fun c -> "/*?[".Contains c)
+           || key.Split('.') |> Array.exists String.IsNullOrEmpty then
+            invalidArg "key" "Sysctl keys must be literal nonempty dotted components, without '/', globs or a leading '-'."
 
     let settings (entries: seq<string * string>) =
         entries

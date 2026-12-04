@@ -58,7 +58,7 @@ module internal HostSessionGate =
         }
 
 module SshTransport =
-    let private validateConnection (connection: SshConnection) =
+    let internal validateConnection (connection: SshConnection) =
         let hasInvalidCharacter (value: string) =
             value |> Seq.exists (fun character -> Char.IsControl character || Char.IsWhiteSpace character)
 

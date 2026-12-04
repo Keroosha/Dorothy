@@ -9,7 +9,7 @@ sysctl {
 }
 ```
 
-Keys use dotted components; duplicate keys, empty strings, whitespace and `=` in keys or values are rejected. Dorothy owns `/etc/sysctl.d/90-dorothy.conf` (root:root, 0644), renders sorted settings, restarts `systemd-sysctl.service` after changes, and verifies every declared live value. A failed restart or verification fails the operation.
+Keys use dotted components; duplicate keys, empty strings, whitespace and `=` in keys or values are rejected, as are `/`, glob characters (`*`, `?`, `[`) and a leading `-` in keys. Dorothy owns `/etc/sysctl.d/90-dorothy.conf` (root:root, 0644), refuses links and special files, renders sorted settings, restarts `systemd-sysctl.service` after changes, and verifies every declared live value. Verification determines success even if an unrelated sysctl file causes restart to exit nonzero; a failed first apply removes the newly created file.
 
 Refresh observes both file and live drift; use `pulumi preview --refresh` to detect hand-edited parameters. Other sysctl files can override Dorothy's settings; verification reports each mismatch.
 

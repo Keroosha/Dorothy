@@ -20,39 +20,35 @@ module Sysctl =
 
     let private fail message = raise (BackendError message)
     let private production environment = Path.GetFullPath environment.Root = "/"
-    let private run environment command arguments =
-        let result = environment.Run command arguments None
-        if result.ExitCode <> 0 then
-            fail (command + " " + String.concat " " arguments + " failed: " + result.Stderr.Trim())
-        result.Stdout.Trim()
-    let private restart environment =
-        run environment "systemctl" [ "restart"; "systemd-sysctl.service" ] |> ignore
-
-    let private observe (environment: HostEnvironment) (settings: Map<string, string>) =
+    let private checkedPath environment =
         let path = HostEnvironment.path environment FilePath
+        try
+            Content.ensureSafePath path
+            HostFiles.requireRegularOrAbsent path
+        with
+        | :? Content.BackendError | :? IOException -> fail ("Sysctl path must be a regular file or absent: " + path)
+        path
+    let private restart environment =
+        environment.Run "systemctl" [ "restart"; "systemd-sysctl.service" ] None |> fun result -> result.Stderr.Trim()
+
+    let private observe environment (settings: Map<string, string>) content =
+        let path = checkedPath environment
         let exists = File.Exists path
-        let content = if exists then File.ReadAllText path else ""
+        let contentMatches = exists && File.ReadAllText path = content
         let metadataMatches =
             exists && File.GetUnixFileMode path = mode
-            && (not (production environment) || run environment "stat" [ "--format=%u:%g"; "--"; path ] = "0:0")
-        let live =
-            settings |> Map.toSeq |> Seq.choose (fun (key, _) ->
-                let path = HostEnvironment.path environment ("/proc/sys/" + key.Replace('.', '/'))
-                if File.Exists path then Some(key, File.ReadAllText(path).TrimEnd('\r', '\n')) else None)
-            |> Map.ofSeq
+            && (not (production environment) || (environment.Run "stat" [ "--format=%u:%g"; "--"; path ] None).Stdout.Trim() = "0:0")
         let mismatches =
             settings |> Map.toList |> List.choose (fun (key, expected) ->
-                let actual = Map.tryFind key live
-                if actual = Some expected then None
-                else Some(sprintf "%s: expected '%s', got '%s'" key expected (defaultArg actual "<missing>")))
+                let path = HostEnvironment.path environment ("/proc/sys/" + key.Replace('.', '/'))
+                if File.Exists path && File.ReadAllText(path).TrimEnd('\r', '\n') = expected then None
+                else Some(key + " differs"))
+        exists, contentMatches, metadataMatches, mismatches
+
+    let private snapshot contentMatches metadataMatches mismatches =
         let result = JsonObject()
-        result["exists"] <- JsonValue.Create exists
-        result["actualContent"] <- JsonValue.Create content
-        let liveNode = JsonObject()
-        for KeyValue(key, value) in live do liveNode[key] <- JsonValue.Create value
-        result["liveValues"] <- liveNode
-        result["inSync"] <- JsonValue.Create(metadataMatches && content = SysctlModel.render settings && mismatches.IsEmpty)
-        result, mismatches, metadataMatches
+        result["inSync"] <- JsonValue.Create(contentMatches && metadataMatches && List.isEmpty mismatches)
+        result
 
     let handle (environment: HostEnvironment) (request: JsonElement) : JsonNode =
         let operation = request.GetProperty("operation").GetString()
@@ -60,26 +56,28 @@ module Sysctl =
             request.GetProperty("settings").EnumerateObject()
             |> Seq.map (fun entry -> entry.Name, entry.Value.GetString())
             |> SysctlModel.settings
-        let path = HostEnvironment.path environment FilePath
+        let path = checkedPath environment
+        let content = SysctlModel.render settings
         match operation with
-        | "read" -> let result, _, _ = observe environment settings in result
+        | "read" ->
+            let _, contentMatches, metadataMatches, mismatches = observe environment settings content
+            snapshot contentMatches metadataMatches mismatches
         | "apply" | "delete" ->
             if production environment && geteuid() <> 0u then fail "The sysctl helper must run as root."
             if operation = "delete" then
                 File.Delete path
-                restart environment
+                restart environment |> ignore
                 JsonObject()
             else
-                let before, mismatches, metadataMatches = observe environment settings
-                let content = SysctlModel.render settings
-                let changed = before["actualContent"].GetValue<string>() <> content
-                if changed || not metadataMatches then
+                let existed, contentMatches, metadataMatches, mismatches = observe environment settings content
+                if not contentMatches || not metadataMatches then
                     Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
                     HostFiles.atomicWrite path (Encoding.UTF8.GetBytes content) mode
-                    if production environment then run environment "chown" [ "root:root"; "--"; path ] |> ignore
-                if changed || not mismatches.IsEmpty then restart environment
-                let result, mismatches, _ = observe environment settings
+                let stderr = if not contentMatches || not mismatches.IsEmpty then restart environment else ""
+                let _, contentMatches, metadataMatches, mismatches = observe environment settings content
                 if not mismatches.IsEmpty then
-                    fail ("Sysctl verification failed: " + String.concat "; " mismatches)
-                result
+                    if not existed then File.Delete(checkedPath environment)
+                    fail ("Sysctl verification failed: " + String.concat "; " mismatches
+                          + (if stderr = "" then "" else ". systemd-sysctl: " + stderr))
+                snapshot contentMatches metadataMatches mismatches
         | _ -> fail "Unsupported sysctl operation."

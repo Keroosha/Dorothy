@@ -1,8 +1,8 @@
 # Sysctl
 
-One optional `sysctl { setting "net.ipv6.conf.all.disable_ipv6" "1" }` block per Debian host manages kernel parameters. Settings use dotted keys; duplicate keys, empty text, whitespace and `=` in keys or values are rejected. Dotted key components must be nonempty and cannot contain `/`.
+One optional `sysctl { setting "net.ipv6.conf.all.disable_ipv6" "1" }` block per Debian host manages kernel parameters. Reject duplicate keys, empty text, whitespace and `=` in keys or values; dotted key components must be nonempty, with no `/`, glob characters (`*`, `?`, `[`) or leading `-`.
 
-The native helper owns only `/etc/sysctl.d/90-dorothy.conf`, with a managed-by-Dorothy header, sorted `key=value` lines and root:root 0644 permissions. Apply atomically replaces changed content, restarts `systemd-sysctl.service` on content or live drift, and verifies all declared `/proc/sys` values; failures list mismatches. Read observes file content, permissions and live values without mutation; the provider exposes synchronization drift so refresh followed by preview schedules repair.
+The native helper owns only `/etc/sysctl.d/90-dorothy.conf`, refusing links and special files. Apply atomically writes sorted settings with a managed header and root:root 0644 permissions, restarts `systemd-sysctl.service` on content or live drift, then verifies declared `/proc/sys` values. Verification decides success even if restart exits nonzero; failures name differing keys without values and include restart stderr. Failed verification removes a newly created file, not a pre-existing one. Read reports only synchronization drift, never observed values.
 
 Delete removes the managed file and restarts `systemd-sysctl.service`. Removed settings are not reset: live values can remain until reboot (or another configuration changes them). This resource does not manage boot parameters or other sysctl files.
 

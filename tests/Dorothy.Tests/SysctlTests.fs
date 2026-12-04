@@ -47,13 +47,12 @@ type private SysctlFakeHost(root: string) =
             calls.Add(command, arguments)
             if command <> "systemctl" || arguments <> [ "restart"; "systemd-sysctl.service" ] then
                 failwith ("Unexpected command: " + command)
-            if failRestart then { ExitCode = 1; Stdout = ""; Stderr = "injected restart failure" }
-            else
-                if applyLive && File.Exists(path Sysctl.FilePath) then
-                    Assert.That(File.ReadAllText(path Sysctl.FilePath), Is.EqualTo(Dorothy.DSL.SysctlModel.render desired))
-                    Assert.That(int (File.GetUnixFileMode(path Sysctl.FilePath)), Is.EqualTo 0o644)
-                    for KeyValue(key, value) in desired do writeLive key value
-                { ExitCode = 0; Stdout = ""; Stderr = "" }) (fun () -> DateTimeOffset.UnixEpoch)
+            if applyLive && File.Exists(path Sysctl.FilePath) then
+                Assert.That(File.ReadAllText(path Sysctl.FilePath), Is.EqualTo(Dorothy.DSL.SysctlModel.render desired))
+                Assert.That(int (File.GetUnixFileMode(path Sysctl.FilePath)), Is.EqualTo 0o644)
+                for KeyValue(key, value) in desired do writeLive key value
+            { ExitCode = (if failRestart then 1 else 0); Stdout = ""
+              Stderr = (if failRestart then "injected restart failure" else "") }) (fun () -> DateTimeOffset.UnixEpoch)
     member _.Path = path Sysctl.FilePath
     member _.Proc key = proc key
     member _.Calls = calls
@@ -73,14 +72,7 @@ type private SysctlFakeHost(root: string) =
         SysctlProvider(fun _ operation settings ct ->
             ct.ThrowIfCancellationRequested()
             let node = this.Invoke operation settings
-            let snapshot: SysctlBackend.Snapshot =
-                if operation = "delete" then { Exists = false; ActualContent = ""; LiveValues = Map.empty; InSync = false }
-                else
-                    { Exists = node["exists"].GetValue<bool>()
-                      ActualContent = node["actualContent"].GetValue<string>()
-                      LiveValues = node["liveValues"].AsObject() |> Seq.map (fun entry -> entry.Key, entry.Value.GetValue<string>()) |> Map.ofSeq
-                      InSync = node["inSync"].GetValue<bool>() }
-            Task.FromResult snapshot)
+            Task.FromResult(operation <> "delete" && node["inSync"].GetValue<bool>()))
 
 [<TestFixture>]
 type SysctlDslTests() =
@@ -110,6 +102,10 @@ type SysctlDslTests() =
     [<TestCase(".net")>]
     [<TestCase("net.")>]
     [<TestCase("net..ipv6")>]
+    [<TestCase("net.*.disable_ipv6")>]
+    [<TestCase("net.?.disable_ipv6")>]
+    [<TestCase("net.[ab].disable_ipv6")>]
+    [<TestCase("-net.ipv6.conf.all.disable_ipv6")>]
     member _.``Invalid keys are rejected``(key: string) =
         Assert.Throws<ArgumentException>(fun () -> sysctl { setting key "1" } |> ignore) |> ignore
 
@@ -154,7 +150,6 @@ type SysctlHelperTests() =
         use root = new TemporaryDirectory("dorothy-sysctl-")
         let host = SysctlFakeHost root.Path
         let before = host.Invoke "read" settings
-        Assert.That(before["exists"].GetValue<bool>(), Is.False)
         Assert.That(inSync before, Is.False)
         Assert.That(Directory.Exists(Path.GetDirectoryName host.Path), Is.False)
         let created = host.Invoke "apply" settings
@@ -208,32 +203,51 @@ type SysctlHelperTests() =
         host.Invoke "delete" updated |> ignore
         Assert.That(File.Exists host.Path, Is.False)
 
-    [<Test>]
-    member _.``Verification lists every mismatched or missing live value``() =
+    [<TestCase(false, false)>]
+    [<TestCase(false, true)>]
+    [<TestCase(true, false)>]
+    [<TestCase(true, true)>]
+    member _.``Failed verification names keys without values and cleans up only new files``(existed: bool, restartFails: bool) =
         use root = new TemporaryDirectory("dorothy-sysctl-mismatch-")
         let host = SysctlFakeHost root.Path
+        if existed then host.Invoke "apply" settings |> ignore
         host.ApplyLive <- false
-        host.WriteLive SysctlTestValues.allKey "0"
-        let error = Assert.Throws<Sysctl.BackendError>(fun () -> host.Invoke "apply" settings |> ignore)
-        Assert.That(error.Message, Does.Contain(SysctlTestValues.allKey + ": expected '1', got '0'"))
-        Assert.That(error.Message, Does.Contain(SysctlTestValues.defaultKey + ": expected '1', got '<missing>'"))
-        Assert.That(inSync (host.Invoke "read" settings), Is.False)
-        host.ApplyLive <- true
-        Assert.That(inSync (host.Invoke "apply" settings), Is.True)
+        host.FailRestart <- restartFails
+        host.WriteLive SysctlTestValues.allKey "secret-actual"
+        if existed then File.Delete(host.Proc SysctlTestValues.defaultKey)
+        let desired = settings |> Map.map (fun _ _ -> "secret-expected")
+        let error = Assert.Throws<Sysctl.BackendError>(fun () -> host.Invoke "apply" desired |> ignore)
+        for key in settings.Keys do Assert.That(error.Message, Does.Contain(key + " differs"))
+        Assert.That(error.Message, Does.Not.Contain "secret-")
+        Assert.That(error.Message.Contains "injected restart failure", Is.EqualTo restartFails)
+        Assert.That(File.Exists host.Path, Is.EqualTo existed)
 
     [<Test>]
-    member _.``Restart failure fails apply and a later apply repairs live drift``() =
+    member _.``Nonzero restart succeeds when live values match and never fails delete``() =
         use root = new TemporaryDirectory("dorothy-sysctl-restart-")
         let host = SysctlFakeHost root.Path
         host.FailRestart <- true
-        let error = Assert.Throws<Sysctl.BackendError>(fun () -> host.Invoke "apply" settings |> ignore)
-        Assert.That(error.Message, Does.Contain "injected restart failure")
-        Assert.That(inSync (host.Invoke "read" settings), Is.False)
-        host.FailRestart <- false
         Assert.That(inSync (host.Invoke "apply" settings), Is.True)
-        host.FailRestart <- true
-        Assert.Throws<Sysctl.BackendError>(fun () -> host.Invoke "delete" settings |> ignore) |> ignore
+        host.Invoke "delete" settings |> ignore
         Assert.That(File.Exists host.Path, Is.False)
+
+    [<Test>]
+    member _.``Read apply and delete refuse symlinks dangling links directories and FIFOs``() =
+        for kind in [ "symlink"; "dangling"; "directory"; "fifo" ] do
+            use root = new TemporaryDirectory("dorothy-sysctl-path-")
+            let host = SysctlFakeHost root.Path
+            Directory.CreateDirectory(Path.GetDirectoryName host.Path) |> ignore
+            let target = Path.Combine(root.Path, "target")
+            if kind <> "dangling" then File.WriteAllText(target, "untouched")
+            match kind with
+            | "directory" -> Directory.CreateDirectory host.Path |> ignore
+            | "fifo" -> Assert.That((HostEnvironment.system.Run "mkfifo" [ host.Path ] None).ExitCode, Is.Zero)
+            | _ -> File.CreateSymbolicLink(host.Path, target) |> ignore
+            for operation in [ "read"; "apply"; "delete" ] do
+                let error = Assert.Throws<Sysctl.BackendError>(fun () -> host.Invoke operation settings |> ignore)
+                Assert.That(error.Message, Does.Contain "regular file or absent")
+            Assert.That(host.Calls, Is.Empty)
+            if kind <> "dangling" then Assert.That(File.ReadAllText target, Is.EqualTo "untouched")
 
 [<TestFixture>]
 type SysctlProviderTests() =
@@ -249,12 +263,14 @@ type SysctlProviderTests() =
         Assert.That((check inputs).Failures, Is.Empty)
         let invalid = SysctlTestValues.inputs (Map.ofList [ "net.ipv6.conf.all.disable_ipv6", "1\n2" ])
         Assert.That((check invalid).Failures |> Seq.exists (fun failure -> failure.Property = "settings"), Is.True)
+        let blankIdentity = SysctlTestValues.map [ "address", PropertyValue "192.0.2.1"; "user", PropertyValue "root"; "identityFile", PropertyValue "" ]
+        Assert.That((check (inputs.SetItem("connection", PropertyValue blankIdentity))).Failures |> Seq.exists (fun failure -> failure.Property = "connection"), Is.True)
         let unknown = inputs.SetItem("settings", PropertyValue.Computed)
         Assert.That((check unknown).Failures, Is.Empty)
         let preview = DorothyProvider().Create(CreateRequest(urn, unknown, TimeSpan.FromSeconds 1., true), ct).GetAwaiter().GetResult()
         Assert.That(preview.Id, Is.Empty)
         Assert.That(preview.Outputs["inSync"].IsComputed, Is.True)
-        Assert.That(preview.Outputs["actualContent"].IsComputed, Is.True)
+        Assert.That(preview.Outputs.Keys, Is.EquivalentTo [ "connection"; "settings"; "inSync" ])
 
     [<Test>]
     member _.``Refresh preserves inputs and identity while live drift schedules an update``() =
@@ -268,6 +284,7 @@ type SysctlProviderTests() =
         let read = provider.Read(ReadRequest(urn, created.Id, outputs, inputs), ct).GetAwaiter().GetResult()
         Assert.That(read.Id, Is.EqualTo created.Id)
         Assert.That(read.Inputs["settings"], Is.EqualTo inputs["settings"])
+        Assert.That(read.Outputs.Keys, Is.EquivalentTo [ "connection"; "settings"; "inSync" ])
         Assert.That(SysctlTestValues.boolean read.Outputs["inSync"], Is.False)
         let refreshed = SysctlTestValues.immutable read.Outputs
         let changed = diff provider created.Id inputs refreshed inputs
@@ -280,17 +297,18 @@ type SysctlProviderTests() =
         Assert.That(File.Exists host.Path, Is.False)
         Assert.That(File.ReadAllText(host.Proc SysctlTestValues.allKey), Is.EqualTo "1\n")
 
-    [<Test>]
-    member _.``Settings changes update in place and changing host requires replacement``() =
-        use root = new TemporaryDirectory("dorothy-sysctl-diff-")
-        let host = SysctlFakeHost root.Path
-        let provider = host.Provider
+    [<TestCase("address", true)>]
+    [<TestCase("port", false)>]
+    member _.``Settings update in place and connection replacement matches Swapfile``(field: string, replace: bool) =
+        let provider = SysctlProvider()
         let outputs = inputs.SetItem("inSync", PropertyValue true)
         let after = SysctlTestValues.inputs(Map.ofList [ SysctlTestValues.allKey, "0" ])
         let changed = diff provider "existing" inputs outputs after
         Assert.That(changed.Diffs, Does.Contain "settings")
         Assert.That(changed.Replaces, Is.Empty)
-        let newConnection = SysctlTestValues.map [ "address", PropertyValue "192.0.2.2"; "user", PropertyValue "root" ]
+        let newConnection =
+            SysctlTestValues.map [ "address", PropertyValue(if field = "address" then "192.0.2.2" else "192.0.2.1");
+                                  "user", PropertyValue "root"; "port", PropertyValue(if field = "port" then 2222. else 22.) ]
         let moved = diff provider "existing" inputs outputs (inputs.SetItem("connection", PropertyValue newConnection))
-        Assert.That(moved.Replaces, Does.Contain "connection")
-        Assert.That(moved.DeleteBeforeReplace, Is.True)
+        Assert.That(moved.Replaces.Contains "connection", Is.EqualTo replace)
+        Assert.That(moved.DeleteBeforeReplace, Is.EqualTo replace)

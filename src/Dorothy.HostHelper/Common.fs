@@ -154,7 +154,7 @@ module HostFiles =
         | Some _ -> raise (IOException("Filesystem parent '" + path + "' is not a real directory."))
         | None -> raise (DirectoryNotFoundException("Filesystem parent '" + path + "' does not exist."))
 
-    let private requireRegularOrAbsent (path: string) =
+    let internal requireRegularOrAbsent (path: string) =
         match fileTypeAtPath path with
         | Some fileType when fileType = 0x8000us -> ()
         | Some _ -> raise (IOException("Refusing to replace non-regular filesystem object '" + path + "'."))

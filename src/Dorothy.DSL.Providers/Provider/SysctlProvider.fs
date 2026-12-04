@@ -12,7 +12,6 @@ open Pulumi.Experimental.Provider
 module private SysctlInputs =
     let keys = [ "connection"; "settings" ]
     let dictionary (values: ImmutableDictionary<string, PropertyValue>) = Dictionary<string, PropertyValue>(values)
-    let immutable (values: IDictionary<string, PropertyValue>) = ImmutableDictionary.CreateRange<string, PropertyValue> values
     let map (value: PropertyValue) =
         let mutable result = ImmutableDictionary<string, PropertyValue>.Empty
         if not (value.TryGetMap(&result)) then invalidArg "value" "Expected an object."
@@ -33,15 +32,15 @@ module private SysctlInputs =
         match values.TryGetValue "port" with
         | true, value when not value.IsNull -> if not (value.TryGetNumber(&port)) then invalidArg "port" "Expected an SSH port."
         | _ -> ()
-        if String.IsNullOrWhiteSpace address || address.StartsWith('-') || address.Contains('@') || address |> Seq.exists (fun c -> Char.IsWhiteSpace c || Char.IsControl c)
-           || String.IsNullOrWhiteSpace user || user.StartsWith('-') || user.Contains('@') || user.Contains('/') || user |> Seq.exists (fun c -> Char.IsWhiteSpace c || Char.IsControl c)
-           || not (Double.IsFinite port) || port < 1. || port > 65535. || port <> Math.Truncate port then invalidArg "connection" "Invalid SSH connection."
+        if not (Double.IsFinite port) || port < 1. || port > 65535. || port <> Math.Truncate port then
+            invalidArg "connection" "Invalid SSH port."
         let identity =
             match values.TryGetValue "identityFile" with
             | true, value when not value.IsNull -> Some(text value)
             | _ -> None
-        if identity |> Option.exists (Seq.exists Char.IsControl) then invalidArg "connection" "Invalid SSH identity."
-        { Address = address; User = user; Port = int port; IdentityFile = identity }
+        let connection = { Address = address; User = user; Port = int port; IdentityFile = identity }
+        SshTransport.validateConnection connection
+        connection
     let settings (values: IDictionary<string, PropertyValue>) =
         map values["settings"] |> Seq.map (fun entry -> entry.Key, text entry.Value) |> SysctlModel.settings
     let check (inputs: ImmutableDictionary<string, PropertyValue>) =
@@ -69,22 +68,17 @@ module private SysctlInputs =
             | true, value -> result[key] <- value
             | _ -> match fallback.TryGetValue key with true, value -> result[key] <- value | _ -> ()
         result
-    let outputKeys = [ "exists"; "actualContent"; "liveValues"; "inSync" ]
     let preview (values: IDictionary<string, PropertyValue>) =
         let result = Dictionary<string, PropertyValue>(values)
-        for key in outputKeys do result[key] <- PropertyValue.Computed
+        result["inSync"] <- PropertyValue.Computed
         result
-    let outputs (values: IDictionary<string, PropertyValue>) (snapshot: SysctlBackend.Snapshot) =
+    let outputs (values: IDictionary<string, PropertyValue>) inSync =
         let result = Dictionary<string, PropertyValue>(values)
-        result["exists"] <- PropertyValue snapshot.Exists
-        result["actualContent"] <- PropertyValue(snapshot.ActualContent).WithSecret(values["settings"].IsSecret)
-        let live = snapshot.LiveValues |> Map.toSeq |> Seq.map (fun (key, value) -> KeyValuePair(key, PropertyValue value)) |> ImmutableDictionary.CreateRange<string, PropertyValue>
-        result["liveValues"] <- PropertyValue(live).WithSecret(values["settings"].IsSecret)
-        result["inSync"] <- PropertyValue snapshot.InSync
+        result["inSync"] <- PropertyValue(inSync: bool)
         result
 
 /// One persistent sysctl.d file and its declared live kernel values.
-type SysctlProvider internal (invoke: SshConnection -> string -> Map<string, string> -> CancellationToken -> Task<SysctlBackend.Snapshot>) =
+type SysctlProvider internal (invoke: SshConnection -> string -> Map<string, string> -> CancellationToken -> Task<bool>) =
     inherit Pulumi.Experimental.Provider.Provider()
     new() = SysctlProvider(SysctlBackend.invoke)
     static member ResourceToken = "keroosha:debian:Sysctl"
@@ -94,8 +88,8 @@ type SysctlProvider internal (invoke: SshConnection -> string -> Map<string, str
         "description":"Manages /etc/sysctl.d/90-dorothy.conf and declared live kernel parameters. Delete does not reset live values; they may persist until reboot.",
         "inputProperties":{"connection":{"$ref":"#/types/keroosha:debian:SshConnection"},"settings":{"type":"object","additionalProperties":{"type":"string"}}},
         "requiredInputs":["connection","settings"],
-        "properties":{"connection":{"$ref":"#/types/keroosha:debian:SshConnection"},"settings":{"type":"object","additionalProperties":{"type":"string"}},"exists":{"type":"boolean"},"actualContent":{"type":"string"},"liveValues":{"type":"object","additionalProperties":{"type":"string"}},"inSync":{"type":"boolean"}},
-        "required":["connection","settings","exists","actualContent","liveValues","inSync"]
+        "properties":{"connection":{"$ref":"#/types/keroosha:debian:SshConnection"},"settings":{"type":"object","additionalProperties":{"type":"string"}},"inSync":{"type":"boolean"}},
+        "required":["connection","settings","inSync"]
       }}}
     """
 
