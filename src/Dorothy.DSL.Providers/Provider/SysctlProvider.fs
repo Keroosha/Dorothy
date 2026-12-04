@@ -20,9 +20,15 @@ module private SysctlInputs =
         let mutable result = ""
         if not (value.TryGetString(&result)) then invalidArg "value" "Expected a string."
         result
+    let tokens (value: PropertyValue) =
+        let mutable values = ImmutableArray<PropertyValue>.Empty
+        if not (value.TryGetArray(&values)) then invalidArg "value" "Expected a token array."
+        values |> Seq.map text |> Seq.toList
     let rec unknown (value: PropertyValue) =
         let mutable values = ImmutableDictionary<string, PropertyValue>.Empty
+        let mutable tokens = ImmutableArray<PropertyValue>.Empty
         value.IsComputed || (value.TryGetMap(&values) && values.Values |> Seq.exists unknown)
+        || (value.TryGetArray(&tokens) && tokens |> Seq.exists unknown)
     let hasUnknown (values: IDictionary<string, PropertyValue>) = values.Values |> Seq.exists unknown
     let connection (values: IDictionary<string, PropertyValue>) =
         let values = map values["connection"]
@@ -42,7 +48,7 @@ module private SysctlInputs =
         SshTransport.validateConnection connection
         connection
     let settings (values: IDictionary<string, PropertyValue>) =
-        map values["settings"] |> Seq.map (fun entry -> entry.Key, text entry.Value) |> SysctlModel.settings
+        map values["settings"] |> Seq.map (fun entry -> entry.Key, tokens entry.Value) |> SysctlModel.settings
     let check (inputs: ImmutableDictionary<string, PropertyValue>) =
         let values = dictionary inputs
         let failures = List<CheckFailure>()
@@ -78,7 +84,7 @@ module private SysctlInputs =
         result
 
 /// One persistent sysctl.d file and its declared live kernel values.
-type SysctlProvider internal (invoke: SshConnection -> string -> Map<string, string> -> CancellationToken -> Task<bool>) =
+type SysctlProvider internal (invoke: SshConnection -> string -> Map<string, string list> -> CancellationToken -> Task<bool>) =
     inherit Pulumi.Experimental.Provider.Provider()
     new() = SysctlProvider(SysctlBackend.invoke)
     static member ResourceToken = "keroosha:debian:Sysctl"
@@ -86,9 +92,9 @@ type SysctlProvider internal (invoke: SshConnection -> string -> Map<string, str
       "name":"keroosha","version":"0.1.0",
       "resources":{"keroosha:debian:Sysctl":{
         "description":"Manages /etc/sysctl.d/90-dorothy.conf and declared live kernel parameters. Delete does not reset live values; they may persist until reboot.",
-        "inputProperties":{"connection":{"$ref":"#/types/keroosha:debian:SshConnection"},"settings":{"type":"object","additionalProperties":{"type":"string"}}},
+        "inputProperties":{"connection":{"$ref":"#/types/keroosha:debian:SshConnection"},"settings":{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}}},
         "requiredInputs":["connection","settings"],
-        "properties":{"connection":{"$ref":"#/types/keroosha:debian:SshConnection"},"settings":{"type":"object","additionalProperties":{"type":"string"}},"inSync":{"type":"boolean"}},
+        "properties":{"connection":{"$ref":"#/types/keroosha:debian:SshConnection"},"settings":{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}},"inSync":{"type":"boolean"}},
         "required":["connection","settings","inSync"]
       }}}
     """

@@ -382,7 +382,7 @@ type SysctlArgs() =
     [<Input("connection", true)>]
     member val Connection: Input<AptConnectionArgs> = Unchecked.defaultof<_> with get, set
     [<Input("settings", true)>]
-    member val Settings: InputMap<string> = InputMap<string>() with get, set
+    member val Settings: InputMap<InputList<string>> = InputMap<InputList<string>>() with get, set
 
 /// Arguments shared by an independently owned firewalld zone or policy.
 type FirewalldArgs() =
@@ -1608,9 +1608,9 @@ module Host =
         | Some specification ->
             let args = SysctlArgs()
             args.Connection <- Input<AptConnectionArgs>.op_Implicit connection
-            let settings = Dictionary<string, string>(StringComparer.Ordinal)
-            for KeyValue(key, value) in specification.Settings do settings.Add(key, value)
-            args.Settings <- InputMap<string>.op_Implicit settings
+            let settings = Dictionary<string, InputList<string>>(StringComparer.Ordinal)
+            for KeyValue(key, value) in specification.Settings do settings.Add(key, InputList<string>.op_Implicit(List.toArray value))
+            args.Settings <- InputMap<InputList<string>>.op_Implicit settings
             Sysctl(host.Name + "-sysctl", args, ProviderContract.resourceOptionsWithDependencies [ mainApt :> Resource ])
             |> ignore
         | None -> ()
