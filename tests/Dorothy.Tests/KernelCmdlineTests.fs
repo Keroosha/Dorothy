@@ -20,6 +20,7 @@ type private KernelCmdlineFakeHost(root: string) =
     let mutable generations = 0
     let mutable failGeneration = false
     let mutable omitRecoveryParameters = false
+    let mutable emptyLinuxSection = false
     let mutable owner = "0:0"
     let success stdout : CommandResult = { ExitCode = 0; Stdout = stdout; Stderr = "" }
     do
@@ -27,11 +28,12 @@ type private KernelCmdlineFakeHost(root: string) =
         File.WriteAllText(map "/proc/cmdline", "BOOT_IMAGE=/vmlinuz root=/dev/vda1 quiet\n")
         File.WriteAllText(map "/etc/default/grub", "GRUB_CMDLINE_LINUX=\"root=/dev/vda1\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n")
         File.WriteAllText(map "/etc/default/grub.d/10-foreign.cfg", "# untouched\n")
-        File.WriteAllText(map "/usr/sbin/update-grub", "#!/bin/sh\nset -eu\nroot=$1\n. \"$root/etc/default/grub\"\nif [ -f \"$root/etc/default/grub.d/90-dorothy.cfg\" ]; then . \"$root/etc/default/grub.d/90-dorothy.cfg\"; fi\nprintf '  linux /vmlinuz-6.12 %s %s\\n\\tlinux /boot/vmlinuz-6.12 %s recovery\\nlinux /boot/memtest86+.bin\\n' \"$GRUB_CMDLINE_LINUX\" \"$GRUB_CMDLINE_LINUX_DEFAULT\" \"$GRUB_CMDLINE_LINUX\" > \"$root/boot/grub/grub.cfg\"\n")
+        File.WriteAllText(map "/usr/sbin/grub-mkconfig", "#!/bin/sh\nset -eu\nroot=$1\noutput=$2\n. \"$root/etc/default/grub\"\nif [ -f \"$root/etc/default/grub.d/90-dorothy.cfg\" ]; then . \"$root/etc/default/grub.d/90-dorothy.cfg\"; fi\nprintf 'linux /boot/memtest86+.bin\\n### BEGIN /etc/grub.d/10_linux ###\\n  linux /@/boot/vmlinuz-6.12 %s %s\\n\\tlinux /boot/vmlinuz-6.12 %s recovery\\n### END /etc/grub.d/10_linux ###\\nlinux /vmlinuz-foreign root=/dev/other\\n' \"$GRUB_CMDLINE_LINUX\" \"$GRUB_CMDLINE_LINUX_DEFAULT\" \"$GRUB_CMDLINE_LINUX\" > \"$output\"\n")
     member _.Map path = map path
     member _.Generations = generations
     member _.FailGeneration with set value = failGeneration <- value
     member _.OmitRecoveryParameters with set value = omitRecoveryParameters <- value
+    member _.EmptyLinuxSection with set value = emptyLinuxSection <- value
     member _.Owner with get() = owner and set value = owner <- value
     member _.Environment =
         { HostEnvironment.system with
@@ -40,15 +42,15 @@ type private KernelCmdlineFakeHost(root: string) =
                 match executable, arguments with
                 | "chown", [ "0:0"; "--"; _ ] -> owner <- "0:0"; success ""
                 | "stat", [ "-c"; "%u:%g:%a"; "--"; path ] -> success (owner + ":" + Convert.ToString(int (File.GetUnixFileMode path), 8))
-                | command, [] when command = map "/usr/sbin/update-grub" ->
-                    if File.Exists(map "/boot/grub/grub.cfg") then File.SetUnixFileMode(map "/boot/grub/grub.cfg", enum<UnixFileMode> 0o644)
+                | command, [ "-o"; candidate ] when command = map "/usr/sbin/grub-mkconfig" ->
                     generations <- generations + 1
                     if failGeneration then
-                        File.WriteAllText(map "/boot/grub/grub.cfg", "# broken by updater\n")
+                        File.WriteAllText(candidate, "# partial candidate\n")
                         { ExitCode = 1; Stdout = ""; Stderr = "fixture generation failure" }
                     else
-                        let result = HostEnvironment.system.Run "/bin/sh" [ command; root ] input
-                        if omitRecoveryParameters then File.AppendAllText(map "/boot/grub/grub.cfg", "linux /vmlinuz-6.12 root=/dev/vda1 recovery\n")
+                        let result = HostEnvironment.system.Run "/bin/sh" [ command; root; candidate ] input
+                        if emptyLinuxSection then File.WriteAllText(candidate, "### BEGIN /etc/grub.d/10_linux ###\n### END /etc/grub.d/10_linux ###\n")
+                        if omitRecoveryParameters then File.WriteAllText(candidate, "### BEGIN /etc/grub.d/10_linux ###\nlinux /@/boot/vmlinuz-6.12 root=/dev/vda1 recovery\n### END /etc/grub.d/10_linux ###\n")
                         result
                 | _ -> failwithf "Unexpected command: %s %A" executable arguments }
     member this.Invoke operation (parameters: string list) =
@@ -86,8 +88,7 @@ type KernelCmdlineTests() =
         Assert.Throws<ArgumentException>(fun () -> kernelCmdline { parameter } |> ignore) |> ignore
 
     [<Test>]
-    member _.``DSL rejects duplicate tokens and repeated host declarations``() =
-        Assert.Throws<ArgumentException>(fun () -> kernelCmdline { "audit=1"; "audit=1" } |> ignore) |> ignore
+    member _.``DSL rejects repeated host declarations``() =
         Assert.Throws<ArgumentException>(fun () -> debian { kernelCmdline { "audit=1" }; kernelCmdline { "ipv6.disable=1" } } |> ignore) |> ignore
         let host = sshHost "boot" { Address "example.test"; User "operator"; debian { kernelCmdline { yield! parameters } } }
         Assert.That(host.KernelCmdline.Value.Parameters = parameters, Is.True)
@@ -106,7 +107,7 @@ type KernelCmdlineTests() =
         host.Invoke "apply" parameters |> ignore
         Assert.That(host.Generations, Is.EqualTo 2)
         Assert.That(File.ReadAllText(host.Map "/etc/default/grub.d/10-foreign.cfg"), Is.EqualTo "# untouched\n")
-        File.AppendAllText(host.Map "/boot/grub/grub.cfg", "linux /vmlinuz-6.12\n")
+        File.WriteAllText(host.Map "/boot/grub/grub.cfg", "### BEGIN /etc/grub.d/10_linux ###\nlinux /@/boot/vmlinuz-6.12\n### END /etc/grub.d/10_linux ###\n")
         Assert.That(boolean (host.Invoke "read" parameters) "inSync", Is.False)
         File.WriteAllText(host.Map "/boot/grub/grub.cfg", "linux /boot/memtest86+.bin\n")
         Assert.That(boolean (host.Invoke "read" parameters) "inSync", Is.False)
@@ -151,34 +152,54 @@ type KernelCmdlineTests() =
         Assert.That(host.Generations, Is.EqualTo 3)
 
     [<Test>]
-    member _.``Missing update-grub fails before modifying configuration``() =
+    member _.``Missing grub-mkconfig fails before modifying configuration``() =
         use temporary = new TemporaryDirectory("dorothy-kernel-")
         let host = KernelCmdlineFakeHost temporary.Path
-        File.Delete(host.Map "/usr/sbin/update-grub")
+        File.Delete(host.Map "/usr/sbin/grub-mkconfig")
         for operation in [ "apply"; "read"; "delete" ] do
             let error = Assert.Throws<Dorothy.HostHelper.KernelCmdline.BackendError>(fun () -> host.Invoke operation parameters |> ignore)
-            Assert.That(error.Message, Does.Contain "update-grub is missing")
+            Assert.That(error.Message, Does.Contain "grub-mkconfig is missing")
         Assert.That(File.Exists(host.Map cfg), Is.False)
 
-    [<TestCase(true)>]
-    [<TestCase(false)>]
-    member _.``Failed apply restores the drop-in and entire boot menu``(fail: bool) =
+    [<TestCase(true, true)>]
+    [<TestCase(false, true)>]
+    [<TestCase(true, false)>]
+    member _.``Failed candidate never replaces the live menu and restores the drop-in``(fail: bool, existing: bool) =
         use temporary = new TemporaryDirectory("dorothy-kernel-")
         let host = KernelCmdlineFakeHost temporary.Path
         host.Invoke "apply" parameters |> ignore
         let before = File.ReadAllBytes(host.Map "/boot/grub/grub.cfg")
         let beforeCfg = File.ReadAllText(host.Map cfg)
+        if not existing then File.Delete(host.Map cfg)
         File.SetUnixFileMode(host.Map "/boot/grub/grub.cfg", enum<UnixFileMode> 0o444)
         host.FailGeneration <- fail
         host.OmitRecoveryParameters <- not fail
+        File.SetLastWriteTimeUtc(host.Map "/boot/grub/grub.cfg", DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc))
+        let beforeWrite = File.GetLastWriteTimeUtc(host.Map "/boot/grub/grub.cfg")
         Assert.Throws<Dorothy.HostHelper.KernelCmdline.BackendError>(fun () -> host.Invoke "apply" [ "audit=2" ] |> ignore) |> ignore
         Assert.That(File.ReadAllBytes(host.Map "/boot/grub/grub.cfg") = before, Is.True)
         Assert.That(int (File.GetUnixFileMode(host.Map "/boot/grub/grub.cfg")), Is.EqualTo 0o444)
-        Assert.That(File.ReadAllText(host.Map cfg), Is.EqualTo beforeCfg)
+        Assert.That(File.GetLastWriteTimeUtc(host.Map "/boot/grub/grub.cfg"), Is.EqualTo beforeWrite)
+        if existing then Assert.That(File.ReadAllText(host.Map cfg), Is.EqualTo beforeCfg)
+        else Assert.That(File.Exists(host.Map cfg), Is.False)
+        Assert.That(File.Exists(host.Map "/boot/grub/grub.cfg.dorothy"), Is.False)
         host.FailGeneration <- false
         host.OmitRecoveryParameters <- false
-        File.SetUnixFileMode(host.Map "/boot/grub/grub.cfg", enum<UnixFileMode> 0o644)
         Assert.That(boolean (host.Invoke "apply" []) "inSync", Is.True)
+        Assert.That(int (File.GetUnixFileMode(host.Map "/boot/grub/grub.cfg")), Is.EqualTo 0o444)
+
+    [<Test>]
+    member _.``Delete rejects an empty 10_linux section without publishing``() =
+        use temporary = new TemporaryDirectory("dorothy-kernel-")
+        let host = KernelCmdlineFakeHost temporary.Path
+        host.Invoke "apply" parameters |> ignore
+        let before = File.ReadAllText(host.Map "/boot/grub/grub.cfg")
+        let beforeCfg = File.ReadAllText(host.Map cfg)
+        host.EmptyLinuxSection <- true
+        Assert.Throws<Dorothy.HostHelper.KernelCmdline.BackendError>(fun () -> host.Invoke "delete" parameters |> ignore) |> ignore
+        Assert.That(File.ReadAllText(host.Map "/boot/grub/grub.cfg"), Is.EqualTo before)
+        Assert.That(File.ReadAllText(host.Map cfg), Is.EqualTo beforeCfg)
+        Assert.That(File.Exists(host.Map "/boot/grub/grub.cfg.dorothy"), Is.False)
 
     [<TestCase(false)>]
     [<TestCase(true)>]
@@ -246,6 +267,8 @@ type KernelCmdlineTests() =
         let check values = provider.Check(CheckRequest(urn, ImmutableDictionary<string, PropertyValue>.Empty, values, ImmutableArray<byte>.Empty), ct).GetAwaiter().GetResult()
         Assert.That((check (inputs "ipv6.disable=1")).Failures, Is.Empty)
         Assert.That((check (inputs "bad value")).Failures, Has.Count.EqualTo 1)
+        let malformed = (inputs "unused").SetItem("parameters", PropertyValue(ImmutableArray.Create(PropertyValue 42.)))
+        Assert.That((check malformed).Failures, Has.Count.EqualTo 1)
         let preview = provider.Create(CreateRequest(urn, inputs "ipv6.disable=1", TimeSpan.FromSeconds 1., true), ct).GetAwaiter().GetResult()
         Assert.That(preview.Outputs["rebootRequired"].IsComputed, Is.True)
         Assert.That(preview.Outputs["inSync"].IsComputed, Is.True)

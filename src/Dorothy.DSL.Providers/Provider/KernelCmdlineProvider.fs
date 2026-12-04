@@ -30,7 +30,8 @@ module private KernelCmdlineInputs =
                 with :? InvalidOperationException | :? KeyNotFoundException -> failures.Add(CheckFailure("connection", "Invalid SSH connection."))
             if not (HostResourceInputs.unknown values["parameters"]) then
                 try parameters values |> KernelCmdlineConfiguration.validate
-                with :? ArgumentException as error -> failures.Add(CheckFailure("parameters", error.Message))
+                with error when (error :? ArgumentException) || (error :? InvalidOperationException) ->
+                    failures.Add(CheckFailure("parameters", error.Message))
         values, failures
     let checkedInputs inputs =
         let values, failures = check inputs

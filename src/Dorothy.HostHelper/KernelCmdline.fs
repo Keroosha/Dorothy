@@ -5,7 +5,6 @@ open System.IO
 open System.Text
 open System.Text.Json
 open System.Text.Json.Nodes
-open System.Text.RegularExpressions
 open Dorothy.DSL
 
 module KernelCmdline =
@@ -13,9 +12,8 @@ module KernelCmdline =
         inherit Exception(message)
 
     let private configurationPath = "/etc/default/grub.d/90-dorothy.cfg"
-    let private updateGrubPath = "/usr/sbin/update-grub"
+    let private grubMkconfigPath = "/usr/sbin/grub-mkconfig"
     let private mode = enum<UnixFileMode> 0o644
-    let private linuxLine = Regex(@"^\s*linux\s+/(?:boot/)?vmlinuz-\S+(?:\s|$)", RegexOptions.CultureInvariant)
     let private tokens (text: string) = text.Split((null: char array), StringSplitOptions.RemoveEmptyEntries)
     let private run (environment: HostEnvironment) executable arguments =
         let result = environment.Run executable arguments None
@@ -24,20 +22,27 @@ module KernelCmdline =
         result.Stdout.Trim()
 
     let private requireGrub environment =
-        if not (File.Exists(HostEnvironment.path environment updateGrubPath)) then
-            raise (BackendError "kernelCmdline requires GRUB: /usr/sbin/update-grub is missing; no boot configuration was changed.")
+        if not (File.Exists(HostEnvironment.path environment grubMkconfigPath)) then
+            raise (BackendError "kernelCmdline requires GRUB: /usr/sbin/grub-mkconfig is missing; no boot configuration was changed.")
 
-    let private bootEntriesInSync environment parameters =
-        let path = HostEnvironment.path environment "/boot/grub/grub.cfg"
+    let private bootEntriesInSync path parameters =
         if not (File.Exists path) then false
         else
-            let entries = File.ReadLines path |> Seq.filter linuxLine.IsMatch |> Seq.toArray
-            entries.Length > 0
-            && entries |> Array.forall (fun line ->
-                let arguments = tokens line |> Array.skip 2
-                parameters |> List.forall (fun parameter -> Array.contains parameter arguments))
-
-    let private regenerate environment = run environment (HostEnvironment.path environment updateGrubPath) [] |> ignore
+            let mutable inside = false
+            let mutable found = false
+            let mutable valid = true
+            for line in File.ReadLines path do
+                match line.Trim() with
+                | "### BEGIN /etc/grub.d/10_linux ###" -> inside <- true
+                | "### END /etc/grub.d/10_linux ###" -> inside <- false
+                | _ when inside ->
+                    let arguments = tokens line
+                    if arguments.Length > 0 && arguments[0] = "linux" then
+                        found <- true
+                        valid <- valid && arguments.Length >= 2
+                                 && (parameters |> List.forall (fun parameter -> Array.IndexOf(arguments, parameter, 2) >= 0))
+                | _ -> ()
+            found && valid && not inside
 
     let private snapshot environment parameters deleted =
         let path = HostEnvironment.path environment configurationPath
@@ -52,7 +57,7 @@ module KernelCmdline =
                 exists
                 && File.ReadAllText path = KernelCmdlineConfiguration.render parameters
                 && run environment "stat" [ "-c"; "%u:%g:%a"; "--"; path ] = "0:0:644"
-                && bootEntriesInSync environment parameters
+                && bootEntriesInSync (HostEnvironment.path environment "/boot/grub/grub.cfg") parameters
         let response = JsonObject()
         response["inSync"] <- JsonValue.Create inSync
         response["rebootRequired"] <- JsonValue.Create rebootRequired
@@ -68,32 +73,31 @@ module KernelCmdline =
         if Directory.Exists path then invalidOp "Kernel command-line drop-in must be a regular file."
         match operation with
         | "read" -> snapshot environment parameters false
-        | "apply" ->
+        | "apply" | "delete" ->
+            let deleted = operation = "delete"
             let bootPath = HostEnvironment.path environment "/boot/grub/grub.cfg"
+            let candidate = bootPath + ".dorothy"
             Content.ensureSafePath bootPath
-            let backup target =
-                if File.Exists target then Some(File.ReadAllBytes target, File.GetUnixFileMode target) else None
-            let previous, savedBoot = backup path, backup bootPath
-            let restore target contents =
-                Content.ensureSafePath target
-                match contents with
-                | Some(bytes, permissions) -> HostFiles.atomicWrite target bytes permissions
-                | None -> File.Delete target
+            Content.ensureSafePath candidate
+            let permissions = if File.Exists bootPath then File.GetUnixFileMode bootPath else mode
+            let previous = if File.Exists path then Some(File.ReadAllBytes path, File.GetUnixFileMode path) else None
             try
-                Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
-                HostFiles.atomicWrite path (KernelCmdlineConfiguration.render parameters |> Encoding.UTF8.GetBytes) mode
-                run environment "chown" [ "0:0"; "--"; path ] |> ignore
-                regenerate environment
-                if not (bootEntriesInSync environment parameters) then
-                    raise (BackendError "kernelCmdline: update-grub omitted parameters from Debian kernel entries.")
-            with error ->
-                restore path previous
-                restore bootPath savedBoot
-                raise error
-            snapshot environment parameters false
-        | "delete" ->
-            File.Delete path
-            // Regenerate even when absent: an interrupted deletion must be safe to retry.
-            regenerate environment
-            snapshot environment parameters true
+                if deleted then File.Delete path
+                else
+                    Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
+                    HostFiles.atomicWrite path (KernelCmdlineConfiguration.render parameters |> Encoding.UTF8.GetBytes) mode
+                    run environment "chown" [ "0:0"; "--"; path ] |> ignore
+                run environment (HostEnvironment.path environment grubMkconfigPath) [ "-o"; candidate ] |> ignore
+                if not (bootEntriesInSync candidate (if deleted then [] else parameters)) then
+                    raise (BackendError "kernelCmdline: grub-mkconfig produced missing or incomplete 10_linux kernel entries.")
+                use contents = File.OpenRead candidate
+                HostFiles.atomicWriteStream bootPath contents permissions
+            with _ ->
+                File.Delete candidate
+                match previous with
+                | Some(bytes, permissions) -> HostFiles.atomicWrite path bytes permissions
+                | None -> File.Delete path
+                reraise()
+            File.Delete candidate
+            snapshot environment parameters deleted
         | _ -> invalidArg "operation" "Unsupported kernelCmdline operation."
