@@ -46,6 +46,7 @@ type private KernelCmdlineFakeHost(root: string) =
                     generations <- generations + 1
                     if failGeneration then
                         File.WriteAllText(candidate, "# partial candidate\n")
+                        File.WriteAllText(candidate + ".new", "# failed script check\n")
                         { ExitCode = 1; Stdout = ""; Stderr = "fixture generation failure" }
                     else
                         let result = HostEnvironment.system.Run "/bin/sh" [ command; root; candidate ] input
@@ -182,7 +183,7 @@ type KernelCmdlineTests() =
         Assert.That(File.GetLastWriteTimeUtc(host.Map "/boot/grub/grub.cfg"), Is.EqualTo beforeWrite)
         if existing then Assert.That(File.ReadAllText(host.Map cfg), Is.EqualTo beforeCfg)
         else Assert.That(File.Exists(host.Map cfg), Is.False)
-        Assert.That(File.Exists(host.Map "/boot/grub/grub.cfg.dorothy"), Is.False)
+        Assert.That(Directory.GetFiles(host.Map "/boot/grub", "grub.cfg.dorothy*"), Is.Empty)
         host.FailGeneration <- false
         host.OmitRecoveryParameters <- false
         Assert.That(boolean (host.Invoke "apply" []) "inSync", Is.True)
@@ -199,7 +200,7 @@ type KernelCmdlineTests() =
         Assert.Throws<Dorothy.HostHelper.KernelCmdline.BackendError>(fun () -> host.Invoke "delete" parameters |> ignore) |> ignore
         Assert.That(File.ReadAllText(host.Map "/boot/grub/grub.cfg"), Is.EqualTo before)
         Assert.That(File.ReadAllText(host.Map cfg), Is.EqualTo beforeCfg)
-        Assert.That(File.Exists(host.Map "/boot/grub/grub.cfg.dorothy"), Is.False)
+        Assert.That(Directory.GetFiles(host.Map "/boot/grub", "grub.cfg.dorothy*"), Is.Empty)
 
     [<TestCase(false)>]
     [<TestCase(true)>]

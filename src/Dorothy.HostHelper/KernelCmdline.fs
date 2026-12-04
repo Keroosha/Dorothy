@@ -76,28 +76,30 @@ module KernelCmdline =
         | "apply" | "delete" ->
             let deleted = operation = "delete"
             let bootPath = HostEnvironment.path environment "/boot/grub/grub.cfg"
-            let candidate = bootPath + ".dorothy"
+            let candidate = bootPath + ".dorothy-" + Guid.NewGuid().ToString("N")
             Content.ensureSafePath bootPath
             Content.ensureSafePath candidate
             let permissions = if File.Exists bootPath then File.GetUnixFileMode bootPath else mode
             let previous = if File.Exists path then Some(File.ReadAllBytes path, File.GetUnixFileMode path) else None
             try
-                if deleted then File.Delete path
-                else
-                    Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
-                    HostFiles.atomicWrite path (KernelCmdlineConfiguration.render parameters |> Encoding.UTF8.GetBytes) mode
-                    run environment "chown" [ "0:0"; "--"; path ] |> ignore
-                run environment (HostEnvironment.path environment grubMkconfigPath) [ "-o"; candidate ] |> ignore
-                if not (bootEntriesInSync candidate (if deleted then [] else parameters)) then
-                    raise (BackendError "kernelCmdline: grub-mkconfig produced missing or incomplete 10_linux kernel entries.")
-                use contents = File.OpenRead candidate
-                HostFiles.atomicWriteStream bootPath contents permissions
-            with _ ->
-                File.Delete candidate
-                match previous with
-                | Some(bytes, permissions) -> HostFiles.atomicWrite path bytes permissions
-                | None -> File.Delete path
-                reraise()
-            File.Delete candidate
+                try
+                    if deleted then File.Delete path
+                    else
+                        Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
+                        HostFiles.atomicWrite path (KernelCmdlineConfiguration.render parameters |> Encoding.UTF8.GetBytes) mode
+                        run environment "chown" [ "0:0"; "--"; path ] |> ignore
+                    run environment (HostEnvironment.path environment grubMkconfigPath) [ "-o"; candidate ] |> ignore
+                    if not (bootEntriesInSync candidate (if deleted then [] else parameters)) then
+                        raise (BackendError "kernelCmdline: grub-mkconfig produced missing or incomplete 10_linux kernel entries.")
+                    use contents = File.OpenRead candidate
+                    HostFiles.atomicWriteStream bootPath contents permissions
+                with _ ->
+                    match previous with
+                    | Some(bytes, permissions) -> HostFiles.atomicWrite path bytes permissions
+                    | None -> File.Delete path
+                    reraise()
+            finally
+                for scratch in [ candidate; candidate + ".new" ] do
+                    try File.Delete scratch with _ -> ()
             snapshot environment parameters deleted
         | _ -> invalidArg "operation" "Unsupported kernelCmdline operation."
