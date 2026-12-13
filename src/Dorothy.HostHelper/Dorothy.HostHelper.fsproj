@@ -42,6 +42,8 @@
     <Compile Include="Sudo.fs" />
     <Compile Include="Content.fs" />
     <Compile Include="../Dorothy.DSL/SysctlModel.fs" Link="SysctlModel.fs" />
+    <Compile Include="../Dorothy.DSL/JournaldModel.fs" Link="JournaldModel.fs" />
+    <Compile Include="Journald.fs" />
     <Compile Include="Sysctl.fs" />
     <Compile Include="KernelCmdline.fs" />
     <Compile Include="Services.fs" />

@@ -24,6 +24,8 @@
         <Compile Include="Traefik.fs" />
         <Compile Include="Docker.fs" />
         <Compile Include="Swapfile.fs" />
+        <Compile Include="JournaldModel.fs" />
+        <Compile Include="Journald.fs" />
         <Compile Include="SysctlModel.fs" />
         <Compile Include="Sysctl.fs" />
         <Compile Include="KernelCmdlineModel.fs" />
