@@ -19,6 +19,7 @@ type DebianSpec =
         Docker: DockerSpec option
         Swapfile: SwapfileSpec option
         Sysctl: SysctlSpec option
+        Journald: JournaldSpec option
         KernelCmdline: KernelCmdlineSpec option
         Sshd: SshdSpec option
         Fail2Ban: Fail2BanSpec option
@@ -36,6 +37,7 @@ type DebianDeclaration =
     | DockerConfiguration of DockerSpec
     | SwapfileConfiguration of SwapfileSpec
     | SysctlConfiguration of SysctlSpec
+    | JournaldConfiguration of JournaldSpec
     | KernelCmdlineConfiguration of KernelCmdlineSpec
     | SshdConfiguration of SshdSpec
     | Fail2BanConfiguration of Fail2BanInputSpec
@@ -62,6 +64,7 @@ type HostSpec
         docker: DockerSpec option,
         swapfile: SwapfileSpec option,
         sysctl: SysctlSpec option,
+        journald: JournaldSpec option,
         kernelCmdline: KernelCmdlineSpec option,
         sshd: SshdSpec option,
         fail2ban: Fail2BanSpec option,
@@ -81,6 +84,7 @@ type HostSpec
     member _.Docker = docker
     member _.Swapfile = swapfile
     member _.Sysctl = sysctl
+    member _.Journald = journald
     member _.KernelCmdline = kernelCmdline
     member _.Sshd = sshd
     member _.Fail2Ban = fail2ban
@@ -247,6 +251,10 @@ type DebianBuilder() =
 
     member _.Yield(sysctl: SysctlSpec) =
         [ DebianDeclaration.SysctlConfiguration sysctl ]
+
+    member _.Yield(configuration: JournaldSpec) =
+        [ DebianDeclaration.JournaldConfiguration configuration ]
+
     member _.Yield(configuration: KernelCmdlineSpec) =
         [ DebianDeclaration.KernelCmdlineConfiguration configuration ]
 
@@ -282,6 +290,8 @@ type DebianBuilder() =
         swapfiles |> Seq.map DebianDeclaration.SwapfileConfiguration |> Seq.toList
     member _.YieldFrom(configurations: seq<SysctlSpec>) =
         configurations |> Seq.map DebianDeclaration.SysctlConfiguration |> Seq.toList
+    member _.YieldFrom(configurations: seq<JournaldSpec>) =
+        configurations |> Seq.map DebianDeclaration.JournaldConfiguration |> Seq.toList
     member _.YieldFrom(configurations: seq<KernelCmdlineSpec>) =
         configurations |> Seq.map DebianDeclaration.KernelCmdlineConfiguration |> Seq.toList
     member _.YieldFrom(users: seq<UsersSpec>) = users |> Seq.map DebianDeclaration.UsersConfiguration |> Seq.toList
@@ -353,6 +363,15 @@ type DebianBuilder() =
                 | [] -> None
                 | [ value ] -> Some value
                 | _ -> invalidArg "debian" "A Debian environment may declare sysctl only once."
+
+        let journald =
+            declarations
+            |> List.choose (function DebianDeclaration.JournaldConfiguration value -> Some value | _ -> None)
+            |> function
+                | [] -> None
+                | [ value ] -> Some value
+                | _ -> invalidArg "debian" "A Debian environment may declare journald only once."
+
         let kernelCmdline =
             declarations
             |> List.choose (function DebianDeclaration.KernelCmdlineConfiguration value -> Some value | _ -> None)
@@ -418,6 +437,11 @@ type DebianBuilder() =
         HostContentValidation.unique "services" (services |> List.map _.Name)
         let contentItems = content |> Option.map _.Items |> Option.defaultValue []
         let targetPaths = contentItems |> List.collect (fun item -> item.Targets |> List.map _.Path)
+        if journald.IsSome then
+            if List.contains JournaldModel.FilePath targetPaths then
+                invalidArg "content" "Content and journald cannot own the same drop-in."
+            if services |> List.exists (fun service -> service.Name = "systemd-journald.service") then
+                invalidArg "services" "A journald declaration already manages restarts of systemd-journald.service."
         for service in services do
             for item in service.Uses do
                 if not (contentItems |> List.exists (fun declared -> Object.ReferenceEquals(declared, item))) then
@@ -468,6 +492,7 @@ type DebianBuilder() =
                 Docker = docker
                 Swapfile = swapfile
                 Sysctl = sysctl
+                Journald = journald
                 KernelCmdline = kernelCmdline
                 Sshd = sshd
                 Fail2Ban = fail2ban
@@ -563,6 +588,7 @@ type HostBuilder(name: string) =
                 debian.Docker,
                 debian.Swapfile,
                 debian.Sysctl,
+                debian.Journald,
                 debian.KernelCmdline,
                 debian.Sshd,
                 debian.Fail2Ban,

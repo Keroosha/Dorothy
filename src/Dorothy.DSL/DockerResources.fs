@@ -65,7 +65,11 @@ module internal DockerDeployment =
             let minutePart = if hours > 0L || minutes > 0L then minutes.ToString(CultureInfo.InvariantCulture) + "m" else ""
             hourPart + minutePart + seconds + "s"
 
-    let deploy (host: HostSpec) (engine: CustomResource) (specification: DockerSpec) (hostContentDirectories: IReadOnlyDictionary<HostContentDirectory, Resource>) (firewalldResources: IReadOnlyDictionary<FirewalldObjectSpec, Resource>) (hostPrerequisites: Resource list) (completeJob: string -> Pulumi.Docker.Container -> TimeSpan -> Output<ImmutableArray<string>> -> Resource) =
+    let deploy (host: HostSpec) (engine: CustomResource) (specification: DockerSpec)
+               (hostContentDirectories: IReadOnlyDictionary<HostContentDirectory, Resource>)
+               (firewalldResources: IReadOnlyDictionary<FirewalldObjectSpec, Resource>)
+               (hostPrerequisites: Resource list) (journal: Resource option)
+               (completeJob: string -> Pulumi.Docker.Container -> TimeSpan -> Output<ImmutableArray<string>> -> Resource) =
 
 
         let endpoint = UriBuilder("ssh", host.Address, host.Port)
@@ -170,6 +174,12 @@ module internal DockerDeployment =
             container.RunAs |> Option.iter (fun value -> args.User <- input value)
             container.ReadOnlyRootFilesystem |> Option.iter (fun value -> args.ReadOnly <- input value)
             container.Init |> Option.iter (fun value -> args.Init <- input value)
+            match container.LogDriver with
+            | None -> () // Omitted inputs preserve the daemon default and existing container identities.
+            | Some driver ->
+                args.LogDriver <- input driver.Name
+                for KeyValue(key, value) in container.LogOptions do
+                    args.LogOpts.Add(key, input value)
             for KeyValue(key, value) in container.Environment do
                 args.Envs.Add(output ((DockerStringInput.resolveSecret value).Apply(Func<string, string>(fun text -> key + "=" + text))))
             for KeyValue(key, value) in container.Labels do
@@ -247,13 +257,19 @@ module internal DockerDeployment =
                 container.FirewalldPolicyDependencies
                 |> List.map (fun policy -> firewalldResources[policy])
             let dependencies =
-                [ engine :> Resource ]
+                [ yield engine :> Resource
+                  match container.LogDriver, journal with
+                  | Some DockerLogDriver.Journald, Some resource -> yield resource
+                  | _ -> () ]
                 @ hostPrerequisites
                 @ (container.Dependencies |> List.map (fun dependency -> ready[dependency.Name]))
                 @ directoryDependencies
                 @ firewallDependencies
             resourceOptions.DependsOn <- InputList<Resource>.op_Implicit(Array.ofList dependencies)
 
+            // logDriver is optional + computed: removing it otherwise retains the old driver
+            // (including "none"). Both states need a non-null trigger for Pulumi to compare.
+            resourceOptions.ReplacementTrigger <- input (box container.LogDriver.IsSome)
             // Even Docker's normally mutable inputs describe a new job generation.
             if container.RunOnce.IsSome then resourceOptions.ReplaceOnChanges <- List<string>([ "*" ])
             // Fixed names and published ports cannot coexist during a replacement.

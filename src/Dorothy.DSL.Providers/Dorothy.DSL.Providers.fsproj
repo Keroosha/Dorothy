@@ -16,6 +16,7 @@
     <Compile Include="Provider/DockerJobBackend.fs" />
     <Compile Include="Provider/SwapfileBackend.fs" />
     <Compile Include="Provider/SysctlBackend.fs" />
+    <Compile Include="Provider/JournaldBackend.fs" />
     <Compile Include="Provider/KernelCmdlineBackend.fs" />
     <Compile Include="Provider/UsersBackend.fs" />
     <Compile Include="Provider/SudoBackend.fs" />
@@ -32,6 +33,7 @@
     <Compile Include="Provider/UsersProvider.fs" />
     <Compile Include="Provider/SudoProvider.fs" />
     <Compile Include="Provider/ContentServicesProvider.fs" />
+    <Compile Include="Provider/JournaldProvider.fs" />
     <Compile Include="Provider/KernelCmdlineProvider.fs" />
     <Compile Include="Provider/Provider.fs" />
     <Compile Include="Provider/Program.fs" />

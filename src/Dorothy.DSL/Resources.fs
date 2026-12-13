@@ -383,6 +383,15 @@ type SysctlArgs() =
     member val Connection: Input<AptConnectionArgs> = Unchecked.defaultof<_> with get, set
     [<Input("settings", true)>]
     member val Settings: InputMap<InputList<string>> = InputMap<InputList<string>>() with get, set
+
+/// Native arguments for the default journal namespace.
+type JournaldArgs() =
+    inherit ResourceArgs()
+    [<Input("connection", true)>]
+    member val Connection: Input<AptConnectionArgs> = Unchecked.defaultof<_> with get, set
+    [<Input("settings", true)>]
+    member val Settings: InputMap<string> = InputMap<string>() with get, set
+
 /// Native Pulumi arguments for the host's GRUB kernel boot parameters.
 type KernelCmdlineArgs() =
     inherit ResourceArgs()
@@ -588,6 +597,8 @@ module private ProviderContract =
     [<Literal>]
     let SysctlResourceToken = "keroosha:debian:Sysctl"
     [<Literal>]
+    let JournaldResourceToken = "keroosha:debian:Journald"
+    [<Literal>]
     let UsersResourceToken = "keroosha:debian:Users"
 
     [<Literal>]
@@ -757,6 +768,17 @@ type Sysctl(name: string, args: SysctlArgs, options: CustomResourceOptions) =
     [<DefaultValue>]
     val mutable private inSync: Output<bool>
     new(name: string, args: SysctlArgs) = Sysctl(name, args, ProviderContract.resourceOptions())
+    [<Output("inSync")>]
+    member this.InSync
+        with get () = this.inSync
+        and private set value = this.inSync <- value
+
+/// Owns the journald drop-in, not the journal files or the unit's enablement.
+type Journald(name: string, args: JournaldArgs, options: CustomResourceOptions) =
+    inherit CustomResource(ProviderContract.JournaldResourceToken, name, args, options)
+    [<DefaultValue>]
+    val mutable private inSync: Output<bool>
+    new(name: string, args: JournaldArgs) = Journald(name, args, ProviderContract.resourceOptions())
     [<Output("inSync")>]
     member this.InSync
         with get () = this.inSync
@@ -1645,6 +1667,16 @@ module Host =
             |> ignore
         | None -> ()
 
+        let journal =
+            host.Journald
+            |> Option.map (fun specification ->
+                let args = JournaldArgs()
+                args.Connection <- Input<AptConnectionArgs>.op_Implicit connection
+                for KeyValue(key, value) in specification.Settings do
+                    args.Settings.Add(key, Input<string>.op_Implicit value)
+                let options = ProviderContract.resourceOptionsWithDependencies [ mainApt :> Resource ]
+                Journald(host.Name + "-journald", args, options) :> Resource)
+
         let rebootRequired =
             match host.KernelCmdline with
             | Some specification ->
@@ -1797,7 +1829,7 @@ module Host =
             | Some specification, Some engine ->
                 DockerDeployment.deploy
                     host engine specification hostContentDirectories firewalldResources
-                    (dockerFirewallGuard |> Option.toList) completeJob
+                    (dockerFirewallGuard |> Option.toList) journal completeJob
             | Some _, None -> invalidOp "A Docker declaration must have its engine prerequisite resource."
             | None, _ -> []
 
