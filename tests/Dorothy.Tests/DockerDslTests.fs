@@ -143,6 +143,111 @@ type DockerDslTests() =
 
 
     [<Test>]
+    member _.``Docker logging preserves explicit drivers native options and templates``() =
+        let absent =
+            container "absent" {
+                image "registry.example.test/team/api:1.0"
+                restart unlessStopped
+            }
+        let withDriver name driver =
+            container name {
+                image "registry.example.test/team/api:1.0"
+                restart unlessStopped
+                logDriver driver
+            }
+        let drivers =
+            [ withDriver "journald" DockerLogDriver.Journald
+              withDriver "json-file" DockerLogDriver.JsonFile
+              withDriver "local" DockerLogDriver.Local
+              withDriver "none" DockerLogDriver.None
+              withDriver "custom" (DockerLogDriver.Custom "fluentd") ]
+
+        Assert.That(absent.LogDriver.IsNone, Is.True)
+        Assert.That(absent.LogOptions, Is.Empty)
+        Assert.That(
+            drivers |> List.map (fun item -> item.LogDriver.Value.Name),
+            Is.EqualTo(box [ "journald"; "json-file"; "local"; "none"; "fluentd" ]))
+
+        let typedOptions =
+            container "typed-options" {
+                image "registry.example.test/team/api:1.0"
+                restart unlessStopped
+                logDriver DockerLogDriver.JsonFile
+                DockerLogOptions.maxSize 10<MiB>
+                DockerLogOptions.maxFile 3
+                DockerLogOptions.compress true
+                DockerLogOptions.tag "{{.Name}}/{{.ID}}"
+            }
+        let nativeOptions =
+            container "native-options" {
+                image "registry.example.test/team/api:1.0"
+                restart unlessStopped
+                logDriver DockerLogDriver.JsonFile
+                logOpt "max-size" "10485760"
+                logOpt "max-file" "3"
+                logOpt "compress" "true"
+                logOpt "tag" "{{.Name}}/{{.ID}}"
+            }
+        Assert.That(
+            typedOptions.LogOptions,
+            Is.EquivalentTo(
+                Map.ofList
+                    [ "max-size", "10485760"
+                      "max-file", "3"
+                      "compress", "true"
+                      "tag", "{{.Name}}/{{.ID}}" ]))
+        Assert.That(typedOptions.LogOptions, Is.EquivalentTo(nativeOptions.LogOptions))
+
+        let pluginOptions =
+            container "plugin-options" {
+                image "registry.example.test/team/api:1.0"
+                restart unlessStopped
+                logDriver (DockerLogDriver.Custom "registry.example:5000/acme/logs:v1")
+                logOpt "fluentd-address" "tcp://127.0.0.1:24224"
+            }
+        Assert.That(pluginOptions.LogDriver.Value.Name, Is.EqualTo("registry.example:5000/acme/logs:v1"))
+        Assert.That(pluginOptions.LogOptions["fluentd-address"], Is.EqualTo("tcp://127.0.0.1:24224"))
+
+    [<Test>]
+    member _.``Docker logging rejects duplicate and invalid driver settings``() =
+        let json = logDriver DockerLogDriver.JsonFile
+        let journal = logDriver DockerLogDriver.Journald
+        let custom = logDriver (DockerLogDriver.Custom "fluentd")
+        let invalidConfigurations =
+            [ [ logOpt "tag" "{{.Name}}" ]
+              [ journal; json ]
+              [ custom; logOpt "tag" "first"; logOpt "tag" "second" ]
+              [ logDriver DockerLogDriver.None; logOpt "tag" "{{.Name}}" ]
+              [ logDriver (DockerLogDriver.Custom "journald") ]
+              [ logDriver (DockerLogDriver.Custom "invalid driver") ]
+              [ journal; logOpt "max-file" "3" ]
+              [ logDriver DockerLogDriver.Local; DockerLogOptions.tag "test" ]
+              [ json; logOpt "max-file" "3" ]
+              [ json; DockerLogOptions.maxSize 10<MiB>; DockerLogOptions.maxFile 0 ]
+              [ json; logOpt "max-size" "not-a-size" ]
+              [ json; logOpt "max-size" "9999999999999999999g" ]
+              [ json; logOpt "compress" "sometimes" ]
+              [ json; DockerLogOptions.compress true ]
+              [ json; logOpt "max-size" "1m"; logOpt "max-file" "01"; DockerLogOptions.compress true ]
+              [ json; logOpt "max-buffer-size" "8m" ]
+              [ custom; logOpt "bad key" "value" ]
+              [ journal; logOpt "tag" "injected\nline" ] ]
+        for parts in invalidConfigurations do
+            DockerDslTestHelpers.expectArgumentException (fun () ->
+                container "api" { image "api:1"; restart unlessStopped; yield! parts } |> ignore)
+
+        let buffered =
+            container "buffered" {
+                image "registry.example.test/team/api:1.0"
+                restart unlessStopped
+                logDriver DockerLogDriver.JsonFile
+                logOpt "mode" "non-blocking"
+                logOpt "max-buffer-size" "8m"
+            }
+        Assert.That(buffered.LogOptions["mode"], Is.EqualTo("non-blocking"))
+        Assert.That(buffered.LogOptions["max-buffer-size"], Is.EqualTo("8m"))
+
+    [<Test>]
     member _.``Docker container rejects duplicate environment keys mount targets and uploaded paths``() =
         // Arrange
         let duplicateEnvironment = fun () ->

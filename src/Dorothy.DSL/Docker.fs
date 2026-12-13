@@ -7,6 +7,7 @@ open System.IO
 open System.Net
 open System.Net.Sockets
 open System.Text
+open System.Text.RegularExpressions
 open System.Threading
 open System.Threading.Tasks
 open Pulumi
@@ -153,6 +154,23 @@ type DockerRestartPolicy =
     | UnlessStopped
     | OnFailure of retries: int option
 
+[<RequireQualifiedAccess>]
+type DockerLogDriver =
+    | Journald
+    | JsonFile
+    | Local
+    | None
+    | Custom of name: string
+
+    member this.Name =
+        match this with
+        | DockerLogDriver.Journald -> "journald"
+        | DockerLogDriver.JsonFile -> "json-file"
+        | DockerLogDriver.Local -> "local"
+        | DockerLogDriver.None -> "none"
+        | DockerLogDriver.Custom name -> name
+
+
 type DockerNetworkMode =
     | HostNetwork
 
@@ -240,6 +258,8 @@ type DockerContainerSpec internal (
     waitHealthy: TimeSpan option,
     files: DockerFileSpec list,
     runOnce: TimeSpan option,
+    logDriver: DockerLogDriver option,
+    logOptions: Map<string, string>,
     dependencies: DockerContainerSpec list,
     hostContentDirectories: HostContentDirectory list,
     firewalldPolicyDependencies: FirewalldObjectSpec list
@@ -265,6 +285,9 @@ type DockerContainerSpec internal (
     member _.WaitHealthy = waitHealthy
     member _.Files = files
     member _.RunOnce = runOnce
+    member _.LogDriver = logDriver
+    member _.LogOptions = logOptions
+
     member _.Dependencies = dependencies
     member _.HostContentDirectories = hostContentDirectories
     member _.FirewalldPolicyDependencies = firewalldPolicyDependencies
@@ -343,6 +366,9 @@ type DockerContainerPart =
     | WaitHealthy of TimeSpan
     | File of DockerFileSpec
     | RunOnce of TimeSpan
+    | LogDriver of DockerLogDriver
+    | LogOpt of string * string
+
     | DependsOn of DockerContainerSpec
     | DirectoryDependency of HostContentDirectory
     | FirewalldPolicyDependency of FirewalldObjectSpec
@@ -455,6 +481,84 @@ module internal DockerValidation =
 
     let validateStringList parameterName description (values: string list) =
         values |> List.map (validateArgument parameterName description)
+
+    let private validateLogDriver = function
+        | DockerLogDriver.Custom name ->
+            // Permit registered names and registry-qualified plugins. Docker resolves the plugin.
+            let pattern = @"\A(?:[a-z0-9.-]+:[0-9]+/|\[[0-9a-f:]+\](?::[0-9]+)?/)?[a-z0-9]+(?:(?:[./]|__?|-+)[a-z0-9]+)*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]*)?\z"
+            if String.IsNullOrEmpty name || name.Length > 255 || name.Contains("..")
+               || not (Regex.IsMatch(name, pattern, RegexOptions.NonBacktracking)) then
+                invalidArg "logDriver" "Expected a Docker logging driver name or plugin reference."
+            match name with
+            | "local" | "json-file" | "journald" | "none" ->
+                invalidArg "logDriver" "Use the corresponding built-in DockerLogDriver case."
+            | _ -> ()
+        | _ -> ()
+
+    // Docker uses decimal FromHumanSize for file sizes and binary RAMInBytes for buffers.
+    let private validateLogSize key (value: string) =
+        let parts = Regex.Match(value, @"\A([0-9]+(?:\.[0-9]+)?) ?(?:([kmgtp])(?:i?b)?|b)?\z", RegexOptions.IgnoreCase ||| RegexOptions.CultureInvariant)
+        let mutable amount = 0.
+        if not parts.Success || not (Double.TryParse(parts.Groups[1].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, &amount)) then
+            invalidArg "logOpt" ("Docker " + key + " must be a positive size.")
+        let radix = if key = "max-buffer-size" then 1024. else 1000.
+        let unit = parts.Groups[2]
+        let exponent = if unit.Success then "kmgtp".IndexOf(Char.ToLowerInvariant unit.Value[0]) + 1 else 0
+        let bytes = amount * pown radix exponent
+        if bytes < 1. || bytes >= float Int64.MaxValue then
+            invalidArg "logOpt" ("Docker " + key + " must be a positive size.")
+
+    let logging driver parts =
+        let options =
+            (Map.empty, parts)
+            ||> List.fold (fun acc part ->
+                match part with
+                | DockerContainerPart.LogOpt(key, value) ->
+                    if String.IsNullOrEmpty key || key.Contains('=') || key |> Seq.exists (fun c -> Char.IsControl c || Char.IsWhiteSpace c) then
+                        invalidArg "logOpt" "Log option keys must be nonempty and cannot contain whitespace, '=' or control characters."
+                    if isNull value || value |> Seq.exists Char.IsControl then
+                        invalidArg "logOpt" "Log option values cannot be null or contain control characters."
+                    if Map.containsKey key acc then invalidArg "logOpt" "Duplicate Docker log option."
+                    Map.add key value acc
+                | _ -> acc)
+        match driver with
+        | None when not options.IsEmpty -> invalidArg "logOpt" "Log options require an explicit log driver."
+        | None -> ()
+        | Some driver ->
+            validateLogDriver driver
+            let fileDriver = driver = DockerLogDriver.JsonFile || driver = DockerLogDriver.Local
+            let fileCount =
+                match options.TryFind "max-file" with
+                | Some value when fileDriver ->
+                    match Int64.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture) with
+                    | true, n when n > 0L -> n
+                    | _ -> invalidArg "logOpt" "Docker max-file must be a positive integer."
+                | _ -> 1L
+            for KeyValue(key, value) in options do
+                match key with
+                | _ when driver = DockerLogDriver.None -> invalidArg "logOpt" "The none driver does not accept log options."
+                | "mode" when value <> "blocking" && value <> "non-blocking" ->
+                    invalidArg "logOpt" "Expected blocking or non-blocking log delivery."
+                | "max-buffer-size" ->
+                    if Map.tryFind "mode" options <> Some "non-blocking" then
+                        invalidArg "logOpt" "max-buffer-size requires non-blocking delivery."
+                    validateLogSize key value
+                | "max-file" | "max-size" | "compress" when driver = DockerLogDriver.Journald ->
+                    invalidArg "logOpt" "Configure journal rotation on the host, not the Docker journald driver."
+                | "tag" | "labels" | "labels-regex" | "env" | "env-regex" when driver = DockerLogDriver.Local ->
+                    invalidArg "logOpt" "The local driver does not support log metadata options."
+                | "max-size" when fileDriver -> validateLogSize key value
+                | "max-file" when driver = DockerLogDriver.JsonFile && not (options.ContainsKey "max-size") ->
+                    invalidArg "logOpt" "json-file rotation requires max-size."
+                | "compress" when fileDriver ->
+                    match value with
+                    | "true" | "True" | "TRUE" | "1" | "t" | "T" ->
+                        if driver = DockerLogDriver.JsonFile && fileCount < 2L then
+                            invalidArg "logOpt" "json-file compression requires max-size and at least two files."
+                    | "false" | "False" | "FALSE" | "0" | "f" | "F" -> ()
+                    | _ -> invalidArg "logOpt" "Docker compress must be a boolean."
+                | _ -> () // Driver-specific options are validated by the configured Docker engine.
+        options
 
 [<Sealed>]
 type DockerNetworkBuilder internal (name: string) =
@@ -692,6 +796,11 @@ type DockerContainerBuilder internal (name: string) =
                 invalidArg "runOnce" "A Docker job timeout must be positive and at most one day.")
         if runOnce.IsSome && (restart.IsSome || healthcheck.IsSome || waitHealthy.IsSome) then
             invalidArg "runOnce" "runOnce cannot be combined with restart, healthcheck, or waitHealthy."
+
+        let logDriver =
+            select "logDriver" (function DockerContainerPart.LogDriver value -> Some value | _ -> None)
+        let logOptions = DockerValidation.logging logDriver parts
+
         let dependencies = parts |> List.choose (function DockerContainerPart.DependsOn value -> Some value | _ -> None)
         DockerValidation.validateUniqueNames "dependsOn" "dependency" (dependencies |> Seq.map (fun value -> value.Name)) StringComparer.Ordinal
 
@@ -834,7 +943,10 @@ type DockerContainerBuilder internal (name: string) =
             waitHealthy,
             files,
             runOnce,
+            logDriver,
+            logOptions,
             dependencies,
+
             (mounts
              |> List.choose (fun mount -> match mount.Source with DockerMountSource.HostDirectory directory -> Some directory | _ -> None))
             @ (parts |> List.choose (function DockerContainerPart.DirectoryDependency value -> Some value | _ -> None))
@@ -995,6 +1107,9 @@ module DockerBuilders =
     let readOnlyRootFs value = DockerContainerPart.ReadOnlyRootFilesystem value
     let init value = DockerContainerPart.Init value
     let label key value = DockerContainerPart.Label(key, value)
+    let logDriver value = DockerContainerPart.LogDriver value
+    let logOpt key value = DockerContainerPart.LogOpt(key, value)
+
 
     let inline attach (value: ^T) : DockerContainerPart =
         ((^T or DockerFields) : (static member Attach : ^T -> DockerContainerPart) value)
@@ -1051,3 +1166,18 @@ module DockerBuilders =
         ((^T or DockerFields) : (static member RegistryToken : ^T -> DockerRegistryPart) value)
 
     let docker = DockerBuilder()
+
+[<RequireQualifiedAccess>]
+module DockerLogOptions =
+    let maxSize (size: int<MiB>) =
+        let bytes = int64 size * 1024L * 1024L
+        DockerBuilders.logOpt "max-size" (bytes.ToString(CultureInfo.InvariantCulture))
+
+    let maxFile (count: int) =
+        DockerBuilders.logOpt "max-file" (count.ToString(CultureInfo.InvariantCulture))
+
+    let compress (enabled: bool) =
+        DockerBuilders.logOpt "compress" (if enabled then "true" else "false")
+
+    let tag (template: string) =
+        DockerBuilders.logOpt "tag" template

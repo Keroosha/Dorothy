@@ -1667,15 +1667,15 @@ module Host =
             |> ignore
         | None -> ()
 
-        match host.Journald with
-        | Some specification ->
-            let args = JournaldArgs()
-            args.Connection <- Input<AptConnectionArgs>.op_Implicit connection
-            for KeyValue(key, value) in specification.Settings do
-                args.Settings.Add(key, Input<string>.op_Implicit value)
-            Journald(host.Name + "-journald", args, ProviderContract.resourceOptionsWithDependencies [ mainApt :> Resource ])
-            |> ignore
-        | None -> ()
+        let journal =
+            host.Journald
+            |> Option.map (fun specification ->
+                let args = JournaldArgs()
+                args.Connection <- Input<AptConnectionArgs>.op_Implicit connection
+                for KeyValue(key, value) in specification.Settings do
+                    args.Settings.Add(key, Input<string>.op_Implicit value)
+                let options = ProviderContract.resourceOptionsWithDependencies [ mainApt :> Resource ]
+                Journald(host.Name + "-journald", args, options) :> Resource)
 
         let rebootRequired =
             match host.KernelCmdline with
@@ -1829,7 +1829,7 @@ module Host =
             | Some specification, Some engine ->
                 DockerDeployment.deploy
                     host engine specification hostContentDirectories firewalldResources
-                    (dockerFirewallGuard |> Option.toList) completeJob
+                    (dockerFirewallGuard |> Option.toList) journal completeJob
             | Some _, None -> invalidOp "A Docker declaration must have its engine prerequisite resource."
             | None, _ -> []
 

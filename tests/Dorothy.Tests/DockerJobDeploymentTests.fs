@@ -67,6 +67,57 @@ module private DockerJobDeploymentValues =
             debian { docker { telegram; web; migration; database } }
         }
 
+    let loggingHost name =
+        let journalService =
+            container "journal-service" {
+                image "web:1"
+                restart unlessStopped
+                logDriver DockerLogDriver.Journald
+                DockerLogOptions.tag "{{.Name}}"
+            }
+        let journalJob =
+            container "journal-job" {
+                image "web:1"
+                runOnce (TimeSpan.FromMinutes 5.)
+                logDriver DockerLogDriver.Journald
+                logOpt "tag" "{{.Name}}/job"
+            }
+        let jsonService =
+            container "json-service" {
+                image "web:1"
+                restart unlessStopped
+                logDriver DockerLogDriver.JsonFile
+                DockerLogOptions.maxSize 10<MiB>
+                DockerLogOptions.maxFile 3
+                DockerLogOptions.compress true
+            }
+        let untouchedService =
+            container "untouched-service" {
+                image "web:1"
+                restart unlessStopped
+            }
+        sshHost name {
+            Address "192.0.2.2"
+            User "root"
+            debian {
+                journald { JournaldOptions.storage JournaldStorage.Persistent }
+                docker { journalService; journalJob; jsonService; untouchedService }
+            }
+        }
+
+    let externalJournalHost name =
+        let consumer =
+            container "external-journal" {
+                image "web:1"
+                restart unlessStopped
+                logDriver DockerLogDriver.Journald
+            }
+        sshHost name {
+            Address "192.0.2.3"
+            User "root"
+            debian { docker { consumer } }
+        }
+
 /// Instance-local capture: no static test state survives another Deployment.TestAsync call.
 type DockerJobCompositionStack(captured: ConcurrentDictionary<Resource, ResourceTransformationArgs>) =
     inherit Stack(DockerJobDeploymentValues.stackOptions captured)
@@ -75,6 +126,15 @@ type DockerJobCompositionStack(captured: ConcurrentDictionary<Resource, Resource
         Host.deploy (DockerJobDeploymentValues.host "long" (TimeSpan.FromMinutes 10.)) |> ignore
     new() = DockerJobCompositionStack(ConcurrentDictionary<Resource, ResourceTransformationArgs>())
     member _.Captured = captured
+
+type DockerLoggingDeploymentStack(captured: ConcurrentDictionary<Resource, ResourceTransformationArgs>) =
+    inherit Stack(DockerJobDeploymentValues.stackOptions captured)
+    do
+        Host.deploy (DockerJobDeploymentValues.loggingHost "logging") |> ignore
+        Host.deploy (DockerJobDeploymentValues.externalJournalHost "external") |> ignore
+    new() = DockerLoggingDeploymentStack(ConcurrentDictionary<Resource, ResourceTransformationArgs>())
+    member _.Captured = captured
+
 
 [<TestFixture>]
 type DockerJobDeploymentTests() =
@@ -119,3 +179,57 @@ type DockerJobDeploymentTests() =
         Assert.That(JsonNode.DeepEquals(firstInputs, secondInputs), Is.True)
         Assert.That(Convert.ToInt32(barrier.Inputs["timeoutSeconds"]), Is.EqualTo(300))
         Assert.That(Convert.ToInt32(mocks.Resources["long-container-migrator-completion"].Inputs["timeoutSeconds"]), Is.EqualTo(600))
+
+    [<Test>]
+    [<NonParallelizable>]
+    member _.``Host deployment preserves logging inputs and gates only journald consumers``() =
+        let mocks = DockerJobDeploymentValues.Mocks()
+        let resources = Deployment.TestAsync<DockerLoggingDeploymentStack>(mocks, TestOptions()).GetAwaiter().GetResult()
+        let stack = resources |> Seq.pick (function :? DockerLoggingDeploymentStack as stack -> Some stack | _ -> None)
+        let captured =
+            stack.Captured
+            |> Seq.map (fun entry -> DockerJobDeploymentValues.name entry.Key, entry.Value)
+            |> Map.ofSeq
+        let dependencies name =
+            Utilities.OutputUtilities.GetValueAsync(captured[name].Options.DependsOn.ToOutput()).GetAwaiter().GetResult()
+            |> Seq.map DockerJobDeploymentValues.name
+            |> Set.ofSeq
+        let logOptions name =
+            mocks.Resources[name].Inputs["logOpts"] :?> ImmutableDictionary<string, obj>
+        let assertOption name (key: string) (value: string) =
+            Assert.That(unbox<string> ((logOptions name)[key]), Is.EqualTo(value))
+
+        Assert.That(mocks.Resources.ContainsKey "logging-journald", Is.True)
+        let journalService = mocks.Resources["logging-container-journal-service"]
+        Assert.That(unbox<string> journalService.Inputs["logDriver"], Is.EqualTo("journald"))
+        assertOption "logging-container-journal-service" "tag" "{{.Name}}"
+
+        let journalJob = mocks.Resources["logging-container-journal-job"]
+        Assert.That(unbox<bool> journalJob.Inputs["start"], Is.False)
+        Assert.That(unbox<bool> journalJob.Inputs["mustRun"], Is.False)
+        Assert.That(unbox<string> journalJob.Inputs["logDriver"], Is.EqualTo("journald"))
+        assertOption "logging-container-journal-job" "tag" "{{.Name}}/job"
+
+        let jsonService = mocks.Resources["logging-container-json-service"]
+        Assert.That(unbox<string> jsonService.Inputs["logDriver"], Is.EqualTo("json-file"))
+        let jsonOptions = logOptions "logging-container-json-service"
+        Assert.That(unbox<string> jsonOptions["max-size"], Is.EqualTo("10485760"))
+        Assert.That(unbox<string> jsonOptions["max-file"], Is.EqualTo("3"))
+        Assert.That(unbox<string> jsonOptions["compress"], Is.EqualTo("true"))
+
+        let untouched = mocks.Resources["logging-container-untouched-service"]
+        Assert.That(untouched.Inputs.ContainsKey "logDriver", Is.False)
+        Assert.That(untouched.Inputs.ContainsKey "logOpts", Is.False)
+        for containerName in
+            [ "logging-container-journal-service"
+              "logging-container-journal-job" ] do
+            Assert.That(dependencies containerName, Does.Contain "logging-journald")
+        for containerName in
+            [ "logging-container-json-service"
+              "logging-container-untouched-service" ] do
+            Assert.That(dependencies containerName, Does.Not.Contain "logging-journald")
+
+        Assert.That(mocks.Resources.ContainsKey "external-journald", Is.False)
+        let externalConsumer = mocks.Resources["external-container-external-journal"]
+        Assert.That(unbox<string> externalConsumer.Inputs["logDriver"], Is.EqualTo("journald"))
+        Assert.That(dependencies "external-container-external-journal", Does.Not.Contain "external-journald")
