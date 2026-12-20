@@ -136,8 +136,44 @@ type DockerLoggingDeploymentStack(captured: ConcurrentDictionary<Resource, Resou
     member _.Captured = captured
 
 
+type DockerNetworkDeploymentStack(captured: ConcurrentDictionary<Resource, ResourceTransformationArgs>) =
+    inherit Stack(DockerJobDeploymentValues.stackOptions captured)
+    do
+        sshHost "node" {
+            Address "192.0.2.1"
+            User "root"
+            debian {
+                docker {
+                    network "automatic" { driver bridge }
+                    network "pool" { subnet "192.0.2.0/25" }
+                    network "fixed" { driver bridge; subnet "192.0.2.128/25"; gateway "192.0.2.254" }
+                }
+            }
+        } |> Host.deploy |> ignore
+    new() = DockerNetworkDeploymentStack(ConcurrentDictionary<Resource, ResourceTransformationArgs>())
+    member _.Captured = captured
+
 [<TestFixture>]
 type DockerJobDeploymentTests() =
+    [<Test>]
+    [<NonParallelizable>]
+    member _.``Network inputs retain the original bridge shape unless IPAM is declared``() =
+        let mocks = DockerJobDeploymentValues.Mocks()
+        let options = TestOptions(ProjectName = "project", StackName = "stack")
+        let resources = Deployment.TestAsync<DockerNetworkDeploymentStack>(mocks, options).GetAwaiter().GetResult()
+        let stack = resources |> Seq.pick (function :? DockerNetworkDeploymentStack as stack -> Some stack | _ -> None)
+        let inputs name = JsonSerializer.SerializeToNode(mocks.Resources["node-network-" + name].Inputs)
+        let digest = DockerJobDeploymentValues.id "project/stack/node/automatic"
+        let original = JsonSerializer.SerializeToNode({| name = "keroosha-node-automatic-" + digest.Substring(0, 12); driver = "bridge" |})
+        Assert.That(JsonNode.DeepEquals(inputs "automatic", original), Is.True)
+        let assertIpam name expected =
+            let actual = (inputs name)["ipamConfigs"]
+            Assert.That(JsonNode.DeepEquals(actual, JsonNode.Parse(expected: string)), Is.True)
+        assertIpam "pool" """[{"subnet":"192.0.2.0/25"}]"""
+        assertIpam "fixed" """[{"subnet":"192.0.2.128/25","gateway":"192.0.2.254"}]"""
+        let fixedNetwork = stack.Captured.Values |> Seq.find (fun args -> DockerJobDeploymentValues.name args.Resource = "node-network-fixed")
+        Assert.That((fixedNetwork.Options :?> CustomResourceOptions).DeleteBeforeReplace.Value, Is.True)
+
     [<Test>]
     [<NonParallelizable>]
     member _.``Host deployment gates services on successful jobs and keeps timeout outside execution identity``() =

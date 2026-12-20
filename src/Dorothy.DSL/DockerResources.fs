@@ -133,7 +133,15 @@ module internal DockerDeployment =
             let args = Pulumi.Docker.NetworkArgs()
             args.Name <- input (physicalName host network.Name)
             args.Driver <- input (match network.Driver with Bridge -> "bridge")
-            networks.Add(network.Name, Pulumi.Docker.Network(host.Name + "-network-" + network.Name, args, options ()))
+            let resourceOptions = options ()
+            network.Subnet |> Option.iter (fun subnet ->
+                let config = NetworkIpamConfigArgs()
+                config.Subnet <- input subnet
+                network.Gateway |> Option.iter (fun gateway -> config.Gateway <- input gateway)
+                args.IpamConfigs.Add(input config)
+                // A replacement cannot coexist with the original fixed-name bridge.
+                resourceOptions.DeleteBeforeReplace <- Nullable true)
+            networks.Add(network.Name, Pulumi.Docker.Network(host.Name + "-network-" + network.Name, args, resourceOptions))
         let volumes = Dictionary<string, Pulumi.Docker.Volume>(StringComparer.Ordinal)
         for volume in specification.Volumes do
             let args = Pulumi.Docker.VolumeArgs()

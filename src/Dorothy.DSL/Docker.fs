@@ -16,9 +16,11 @@ type DockerNetworkDriver =
     | Bridge
 
 [<Sealed>]
-type DockerNetworkSpec internal (name: string, driver: DockerNetworkDriver) =
+type DockerNetworkSpec internal (name: string, driver: DockerNetworkDriver, subnet: string option, gateway: string option) =
     member _.Name = name
     member _.Driver = driver
+    member _.Subnet = subnet
+    member _.Gateway = gateway
 
 [<Sealed>]
 type DockerVolumeSpec internal (name: string, protect: bool) =
@@ -306,6 +308,8 @@ type DockerSpec internal (
 [<RequireQualifiedAccess>]
 type DockerNetworkPart =
     | Driver of DockerNetworkDriver
+    | Subnet of string
+    | Gateway of string
 
 [<RequireQualifiedAccess>]
 type DockerVolumePart =
@@ -435,6 +439,21 @@ module internal DockerValidation =
         if String.IsNullOrWhiteSpace value || not (IPAddress.TryParse(value, &address)) then
             invalidArg "hostAddress" "A published Docker port requires a literal IP host address."
         address.ToString()
+
+    let validateNetwork (subnet: string option) (gateway: string option) =
+        match subnet, gateway with
+        | None, None -> ()
+        | None, Some _ -> invalidArg "gateway" "A Docker network gateway requires a subnet."
+        | Some cidr, _ ->
+            // Parsing alone normalizes host bits and accepts shorthand IPv4 addresses.
+            match IPNetwork.TryParse cidr with
+            | true, network when network.BaseAddress.AddressFamily = AddressFamily.InterNetwork && network.ToString() = cidr ->
+                gateway |> Option.iter (fun value ->
+                    match IPAddress.TryParse value with
+                    | true, address when address.AddressFamily = AddressFamily.InterNetwork
+                                         && address.ToString() = value && network.Contains address -> ()
+                    | _ -> invalidArg "gateway" "Expected an IPv4 gateway inside the Docker network subnet.")
+            | _ -> invalidArg "subnet" "Expected an IPv4 network address in CIDR notation without host bits."
 
     let validateRegistryServer (value: string) =
         validateText "registry" "Docker registry server" value |> ignore
@@ -570,11 +589,15 @@ type DockerNetworkBuilder internal (name: string) =
     member _.For(values: seq<'T>, body: 'T -> DockerNetworkPart list) = values |> Seq.collect body |> Seq.toList
 
     member _.Run(parts: DockerNetworkPart list) =
-        let drivers = parts |> List.choose (function DockerNetworkPart.Driver value -> Some value)
-        if drivers.Length > 1 then invalidArg "network" "The Docker network driver may be declared only once."
-        let driver = drivers |> List.tryHead |> Option.defaultValue DockerNetworkDriver.Bridge
-        match driver with
-        | DockerNetworkDriver.Bridge -> DockerNetworkSpec(name, driver)
+        let select fieldName pick =
+            let values = parts |> List.choose pick
+            if values.Length > 1 then invalidArg "network" (sprintf "Docker network field '%s' may be declared only once." fieldName)
+            List.tryHead values
+        let driver = select "driver" (function DockerNetworkPart.Driver value -> Some value | _ -> None)
+        let subnet = select "subnet" (function DockerNetworkPart.Subnet value -> Some value | _ -> None)
+        let gateway = select "gateway" (function DockerNetworkPart.Gateway value -> Some value | _ -> None)
+        DockerValidation.validateNetwork subnet gateway
+        DockerNetworkSpec(name, Option.defaultValue DockerNetworkDriver.Bridge driver, subnet, gateway)
 
 [<Sealed>]
 type DockerVolumeBuilder internal (name: string) =
@@ -1061,6 +1084,8 @@ module DockerBuilders =
 
     let driver value = DockerNetworkPart.Driver value
     let bridge = DockerNetworkDriver.Bridge
+    let subnet value = DockerNetworkPart.Subnet value
+    let gateway value = DockerNetworkPart.Gateway value
 
     let volume name =
         DockerValidation.validateName "volume" "volume" name

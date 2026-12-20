@@ -61,6 +61,42 @@ type DockerDslTests() =
         Assert.That(spec.Containers |> List.map (fun item -> item.Name), Is.EqualTo(box [ "a-container"; "z-container" ]))
         Assert.That((volume "data" {}).Protect, Is.True)
 
+    [<TestCase(null)>]
+    [<TestCase("")>]
+    [<TestCase("192.0.2.0")>]
+    [<TestCase("192.0.2.0/33")>]
+    [<TestCase("192.0.2.0/-1")>]
+    [<TestCase("192.0.2.1/24")>]
+    [<TestCase("192.0.2.128/23")>]
+    [<TestCase("192.0.256.0/24")>]
+    [<TestCase("192.0/16")>]
+    [<TestCase("2001:db8::/64")>]
+    member _.``Docker subnet requires a canonical IPv4 network with a prefix``(cidr: string) =
+        DockerDslTestHelpers.expectArgumentException (fun () -> network "backend" { subnet cidr })
+
+    [<TestCase(null)>]
+    [<TestCase("192.0.2.127")>]
+    [<TestCase("192.0.3.1")>]
+    [<TestCase("192.0.2.129/25")>]
+    [<TestCase("::ffff:192.0.2.129")>]
+    [<TestCase("192.0.2.0201")>]
+    member _.``Docker gateway must be an IPv4 address within the subnet``(address: string) =
+        DockerDslTestHelpers.expectArgumentException (fun () ->
+            network "backend" { subnet "192.0.2.128/25"; gateway address })
+
+    [<Test>]
+    member _.``Docker network fields cannot repeat and a gateway needs a subnet``() =
+        let cidr = subnet "192.0.2.128/25"
+        let router = gateway "192.0.2.254"
+        let reject = DockerDslTestHelpers.expectArgumentException
+        reject (fun () -> network "backend" { driver bridge; driver bridge })
+        reject (fun () -> network "backend" { router })
+        reject (fun () -> network "backend" { cidr; cidr })
+        reject (fun () -> network "backend" { router; cidr; router })
+        let spec = network "backend" { router; cidr }
+        Assert.That(spec.Subnet, Is.EqualTo(Some "192.0.2.128/25"))
+        Assert.That(spec.Gateway, Is.EqualTo(Some "192.0.2.254"))
+
     [<Test>]
     member _.``Docker root validates managed references by identity and accepts external references``() =
         // Arrange
