@@ -9,6 +9,24 @@
 - `Firewalld.strictForwardPorts true` owns only the `StrictForwardPorts` key through a journaled `FirewalldSettings` resource. Strict Docker hosts require each container to select a negative-priority `DROP` policy with Docker egress.
 - With a declared strict engine, a recovery/panic readiness check precedes the package owner that may first start Docker. The full policy guard follows Docker and its declared fence policies; it does not require a Docker-created zone to exist before initial installation. Each installs a scoped `docker.service` pre-start check that runs on every systemd invocation, including socket activation. See the [ownership and recovery runbook](Firewalld-Permanent-Configuration.md#operator-recovery-without-adopting-someone-elses-rules).
 
+## Managed bridge networks
+
+```fsharp
+let backend = network "backend" {
+    driver bridge
+    subnet "192.0.2.0/24"
+    gateway "192.0.2.254"
+}
+```
+
+Use `attach backend` in each container and declare `backend` in the same `docker` block. Each field may appear once. Declare `subnet` and `gateway` together or omit both. Use a canonical IPv4 network address with a prefix no longer than `/30`. The gateway must be inside the subnet, neither its network nor its broadcast address.
+
+On a new bridge, omitting both fields lets Docker allocate the network. With a fixed subnet, letting Docker choose the gateway would cause repeated replacements: the provider reads back the assigned gateway and compares it with an empty desired value.
+
+Adding or changing IPAM replaces the fixed-name bridge. Check for overlapping routes and Docker networks first: attached containers are removed before the old network, then recreated on the new bridge. A `runOnce` job runs again. If the new subnet is unavailable, creation fails after removal and the containers stay down until the conflict is resolved.
+
+Removing fixed IPAM from an existing bridge requires a deliberate network replacement. Simply deleting both fields does **not** restore automatic allocation: the provider treats the omitted IPAM block as computed and keeps the existing subnet and gateway. Plan the replacement and the same downtime before switching back.
+
 ## Implementation
 
 - Docker directory, policy, admission, and container-to-container dependencies remain distinct typed edges. The early readiness prerequisite does not call Docker; the final guard depends on the engine and declared policies. Firewalld without a declared engine registers neither guard.
