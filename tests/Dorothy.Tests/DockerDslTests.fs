@@ -12,6 +12,11 @@ module private DockerDslTestHelpers =
     let expectArgumentException (operation: unit -> 'T) =
         Assert.Throws<ArgumentException>(TestDelegate(fun () -> operation() |> ignore)) |> ignore
 
+    let rejectNetwork parameter (reason: string) (operation: unit -> DockerNetworkSpec) =
+        let error = Assert.Throws<ArgumentException>(TestDelegate(fun () -> operation() |> ignore))
+        Assert.That(error.ParamName, Is.EqualTo(parameter: string))
+        Assert.That(error.Message, Does.Contain reason)
+
     let service name =
         container name {
             image "registry.example.test/team/service:1.2.3"
@@ -72,7 +77,21 @@ type DockerDslTests() =
     [<TestCase("192.0/16")>]
     [<TestCase("2001:db8::/64")>]
     member _.``Docker subnet requires a canonical IPv4 network with a prefix``(cidr: string) =
-        DockerDslTestHelpers.expectArgumentException (fun () -> network "backend" { subnet cidr })
+        DockerDslTestHelpers.rejectNetwork "subnet" "IPv4 network address in CIDR notation" (fun () ->
+            network "backend" { subnet cidr; gateway "192.0.2.129" })
+
+    [<TestCase("192.0.2.128/31")>]
+    [<TestCase("192.0.2.128/32")>]
+    member _.``Docker bridge prefixes leave room for the gateway and containers``(cidr: string) =
+        DockerDslTestHelpers.rejectNetwork "subnet" "no longer than /30" (fun () ->
+            network "backend" { subnet cidr; gateway "192.0.2.128" })
+
+    [<TestCase("192.0.2.128/25", "192.0.2.128")>]
+    [<TestCase("192.0.2.128/25", "192.0.2.255")>]
+    [<TestCase("192.0.2.0/30", "192.0.2.3")>]
+    member _.``Docker gateway cannot occupy a reserved endpoint``(cidr: string, address: string) =
+        DockerDslTestHelpers.rejectNetwork "gateway" "network or broadcast address" (fun () ->
+            network "backend" { subnet cidr; gateway address })
 
     [<TestCase(null)>]
     [<TestCase("192.0.2.127")>]
@@ -81,21 +100,26 @@ type DockerDslTests() =
     [<TestCase("::ffff:192.0.2.129")>]
     [<TestCase("192.0.2.0201")>]
     member _.``Docker gateway must be an IPv4 address within the subnet``(address: string) =
-        DockerDslTestHelpers.expectArgumentException (fun () ->
+        DockerDslTestHelpers.rejectNetwork "gateway" "IPv4 gateway inside" (fun () ->
             network "backend" { subnet "192.0.2.128/25"; gateway address })
 
     [<Test>]
-    member _.``Docker network fields cannot repeat and a gateway needs a subnet``() =
+    member _.``Docker network fields cannot repeat and subnet and gateway must be paired``() =
         let cidr = subnet "192.0.2.128/25"
         let router = gateway "192.0.2.254"
-        let reject = DockerDslTestHelpers.expectArgumentException
-        reject (fun () -> network "backend" { driver bridge; driver bridge })
-        reject (fun () -> network "backend" { router })
-        reject (fun () -> network "backend" { cidr; cidr })
-        reject (fun () -> network "backend" { router; cidr; router })
-        let spec = network "backend" { router; cidr }
-        Assert.That(spec.Subnet, Is.EqualTo(Some "192.0.2.128/25"))
-        Assert.That(spec.Gateway, Is.EqualTo(Some "192.0.2.254"))
+        let reject = DockerDslTestHelpers.rejectNetwork
+        reject "network" "'driver' may be declared only once" (fun () -> network "backend" { driver bridge; driver bridge })
+        reject "gateway" "requires a subnet" (fun () -> network "backend" { router })
+        reject "gateway" "automatically assigned gateway causes replacement" (fun () -> network "backend" { cidr })
+        reject "network" "'subnet' may be declared only once" (fun () -> network "backend" { cidr; cidr; router })
+        reject "network" "'gateway' may be declared only once" (fun () -> network "backend" { router; cidr; router })
+
+    [<TestCase("192.0.2.128/25", "192.0.2.254")>]
+    [<TestCase("192.0.2.0/30", "192.0.2.1")>]
+    [<TestCase("192.0.2.0/23", "192.0.2.255")>]
+    member _.``Docker gateway can precede its subnet and use any host address``(cidr: string, address: string) =
+        let spec = network "backend" { gateway address; subnet cidr }
+        Assert.That(spec.Ipam, Is.EqualTo(Some { Subnet = cidr; Gateway = address }))
 
     [<Test>]
     member _.``Docker root validates managed references by identity and accepts external references``() =

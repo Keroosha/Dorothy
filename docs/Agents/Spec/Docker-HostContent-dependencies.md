@@ -19,9 +19,13 @@ let backend = network "backend" {
 }
 ```
 
-Use `attach backend` in each container and declare `backend` in the same `docker` block. Each field may appear once. `subnet` takes a canonical IPv4 network address and prefix, not a host address. An explicit `gateway` must be an IPv4 address in that subnet. Omit it to let Docker select the gateway. Without `subnet`, Dorothy omits IPAM entirely and Docker allocates the network as before.
+Use `attach backend` in each container and declare `backend` in the same `docker` block. Each field may appear once. Declare `subnet` and `gateway` together or omit both. Use a canonical IPv4 network address with a prefix no longer than `/30`. The gateway must be inside the subnet, neither its network nor its broadcast address.
+
+On a new bridge, omitting both fields lets Docker allocate the network. With a fixed subnet, letting Docker choose the gateway would cause repeated replacements: the provider reads back the assigned gateway and compares it with an empty desired value.
 
 Adding or changing IPAM replaces the fixed-name bridge. Check for overlapping routes and Docker networks first: attached containers are removed before the old network, then recreated on the new bridge. A `runOnce` job runs again. If the new subnet is unavailable, creation fails after removal and the containers stay down until the conflict is resolved.
+
+Removing fixed IPAM from an existing bridge requires a deliberate network replacement. Simply deleting both fields does **not** restore automatic allocation: the provider treats the omitted IPAM block as computed and keeps the existing subnet and gateway. Plan the replacement and the same downtime before switching back.
 
 ## Implementation
 

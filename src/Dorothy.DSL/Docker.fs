@@ -15,12 +15,15 @@ open Pulumi
 type DockerNetworkDriver =
     | Bridge
 
+type DockerNetworkIpam =
+    { Subnet: string
+      Gateway: string }
+
 [<Sealed>]
-type DockerNetworkSpec internal (name: string, driver: DockerNetworkDriver, subnet: string option, gateway: string option) =
+type DockerNetworkSpec internal (name: string, driver: DockerNetworkDriver, ipam: DockerNetworkIpam option) =
     member _.Name = name
     member _.Driver = driver
-    member _.Subnet = subnet
-    member _.Gateway = gateway
+    member _.Ipam = ipam
 
 [<Sealed>]
 type DockerVolumeSpec internal (name: string, protect: bool) =
@@ -442,18 +445,28 @@ module internal DockerValidation =
 
     let validateNetwork (subnet: string option) (gateway: string option) =
         match subnet, gateway with
-        | None, None -> ()
+        | None, None -> None
         | None, Some _ -> invalidArg "gateway" "A Docker network gateway requires a subnet."
         | Some cidr, _ ->
             // Parsing alone normalizes host bits and accepts shorthand IPv4 addresses.
-            match IPNetwork.TryParse cidr with
-            | true, network when network.BaseAddress.AddressFamily = AddressFamily.InterNetwork && network.ToString() = cidr ->
-                gateway |> Option.iter (fun value ->
-                    match IPAddress.TryParse value with
-                    | true, address when address.AddressFamily = AddressFamily.InterNetwork
-                                         && address.ToString() = value && network.Contains address -> ()
-                    | _ -> invalidArg "gateway" "Expected an IPv4 gateway inside the Docker network subnet.")
-            | _ -> invalidArg "subnet" "Expected an IPv4 network address in CIDR notation without host bits."
+            let network =
+                match IPNetwork.TryParse cidr with
+                | true, network when network.BaseAddress.AddressFamily = AddressFamily.InterNetwork && network.ToString() = cidr -> network
+                | _ -> invalidArg "subnet" "Expected an IPv4 network address in CIDR notation without host bits."
+            if network.PrefixLength > 30 then
+                invalidArg "subnet" "A Docker bridge requires an IPv4 prefix no longer than /30."
+            let value =
+                gateway |> Option.defaultWith (fun () ->
+                    invalidArg "gateway" "A Docker subnet requires an explicit gateway: an automatically assigned gateway causes replacement after provider readback.")
+            match IPAddress.TryParse value with
+            | true, address when address.AddressFamily = AddressFamily.InterNetwork
+                                 && address.ToString() = value && network.Contains address ->
+                let bits = Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(ReadOnlySpan<byte>(address.GetAddressBytes()))
+                let hostMask = UInt32.MaxValue >>> network.PrefixLength
+                if bits &&& hostMask = 0u || bits &&& hostMask = hostMask then
+                    invalidArg "gateway" "The Docker gateway cannot be the network or broadcast address."
+                Some { Subnet = cidr; Gateway = value }
+            | _ -> invalidArg "gateway" "Expected an IPv4 gateway inside the Docker network subnet."
 
     let validateRegistryServer (value: string) =
         validateText "registry" "Docker registry server" value |> ignore
@@ -596,8 +609,8 @@ type DockerNetworkBuilder internal (name: string) =
         let driver = select "driver" (function DockerNetworkPart.Driver value -> Some value | _ -> None)
         let subnet = select "subnet" (function DockerNetworkPart.Subnet value -> Some value | _ -> None)
         let gateway = select "gateway" (function DockerNetworkPart.Gateway value -> Some value | _ -> None)
-        DockerValidation.validateNetwork subnet gateway
-        DockerNetworkSpec(name, Option.defaultValue DockerNetworkDriver.Bridge driver, subnet, gateway)
+        let ipam = DockerValidation.validateNetwork subnet gateway
+        DockerNetworkSpec(name, Option.defaultValue DockerNetworkDriver.Bridge driver, ipam)
 
 [<Sealed>]
 type DockerVolumeBuilder internal (name: string) =

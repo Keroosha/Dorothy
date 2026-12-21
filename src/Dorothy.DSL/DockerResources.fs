@@ -134,10 +134,10 @@ module internal DockerDeployment =
             args.Name <- input (physicalName host network.Name)
             args.Driver <- input (match network.Driver with Bridge -> "bridge")
             let resourceOptions = options ()
-            network.Subnet |> Option.iter (fun subnet ->
+            network.Ipam |> Option.iter (fun ipam ->
                 let config = NetworkIpamConfigArgs()
-                config.Subnet <- input subnet
-                network.Gateway |> Option.iter (fun gateway -> config.Gateway <- input gateway)
+                config.Subnet <- input ipam.Subnet
+                config.Gateway <- input ipam.Gateway
                 args.IpamConfigs.Add(input config)
                 // A replacement cannot coexist with the original fixed-name bridge.
                 resourceOptions.DeleteBeforeReplace <- Nullable true)
