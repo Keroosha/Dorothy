@@ -1603,6 +1603,30 @@ type TraefikBackendTests() =
         Assert.That(accepts (Some "candidate") false false, Is.False, "Foreign bytes after binding.")
 
     [<Test>]
+    member _.``A new transaction accepts the original static receipt across restart and preserves its exact digest``() =
+        let prior, live = String('a', 32), String('b', 32)
+        let bytes = Encoding.UTF8.GetBytes("""{"log":{"level":"INFO"}}""")
+        let hash = Convert.ToHexString(SHA256.HashData bytes)
+        let receipt = Encoding.UTF8.GetBytes($"owner\n{prior}\n{hash}")
+        let digest = Some(Convert.ToHexString(SHA256.HashData receipt).ToLowerInvariant())
+        let admit invocation pending = Traefik.restartReceiptDigest "owner" invocation pending bytes (Some receipt)
+        Assert.That(admit live false, Is.EqualTo digest)
+        Assert.That(admit live true, Is.EqualTo(None: string option), "A pending journal must not inherit an independent start.")
+        Assert.That(admit prior true, Is.EqualTo digest)
+
+    [<Test>]
+    member _.``A fresh restart still needs a well-formed receipt for this owner and these exact static bytes``() =
+        let id = String('a', 32)
+        let bytes = Encoding.UTF8.GetBytes("""{"log":{"level":"INFO"}}""")
+        let hash = Convert.ToHexString(SHA256.HashData bytes)
+        let admit = Traefik.restartReceiptDigest "owner" (String('b', 32)) false bytes
+        let changed = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("""{"log":{"level":"DEBUG"}}""")))
+        Assert.That(admit None, Is.EqualTo(None: string option))
+        for invalid in [ $"owner\n{id}\n{changed}"; $"other\n{id}\n{hash}"; $"owner\n{id}\n{hash}\n"
+                         $"owner\n{String('0', 32)}\n{hash}"; $"owner\n{String('x', 32)}\n{hash}"; $"owner\nabc\n{hash}" ] do
+            Assert.That(admit (Some(Encoding.UTF8.GetBytes invalid)), Is.EqualTo(None: string option), invalid)
+
+    [<Test>]
     member _.``Pending start is not failed by an empty PID but a recorded exit belongs to its exact invocation``() =
         let id = String('a',32)
         let mutable completed = false
