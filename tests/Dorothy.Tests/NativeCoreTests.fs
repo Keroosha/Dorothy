@@ -35,6 +35,21 @@ type private FailingReadStream() =
 [<TestFixture>]
 type NativeCoreTests() =
     [<Test>]
+    member _.``Kernel command line failures retain sanitized GRUB diagnostics``() =
+        let error = KernelCmdline.BackendError("grub-mkconfig failed:\nincomplete kernel entries")
+        Assert.That(Program.failureMessage error, Is.EqualTo "keroosha-iac-helper: backend error: grub-mkconfig failed: incomplete kernel entries")
+
+    [<Test>]
+    member _.``Journald failures retain sanitized backend diagnostics``() =
+        let error = Journald.BackendError("journal restart failed:\tunit inactive")
+        Assert.That(Program.failureMessage error, Is.EqualTo "keroosha-iac-helper: backend error: journal restart failed: unit inactive")
+
+    [<Test>]
+    member _.``Unrecognized helper failures do not expose exception details``() =
+        let error = InvalidOperationException("private request content")
+        Assert.That(Program.failureMessage error, Is.EqualTo "keroosha-iac-helper: request failed.")
+
+    [<Test>]
     member _.``Host paths map absolute logical paths beneath the test root``() =
         // Arrange
         let root = Path.Combine(Path.GetTempPath(), "keroosha-native-path-" + Guid.NewGuid().ToString("N"))
