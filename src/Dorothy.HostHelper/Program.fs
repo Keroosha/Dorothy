@@ -108,7 +108,7 @@ module Program =
                 )
             )
 
-    let private reportFailure (error: exn) =
+    let internal failureMessage (error: exn) =
         let safeMessage =
             match error with
             | :? BackendError as backendError -> Some backendError.Message
@@ -119,6 +119,7 @@ module Program =
             | :? Swapfile.BackendError as backendError -> Some backendError.Message
             | :? Sysctl.BackendError as backendError -> Some backendError.Message
             | :? Journald.BackendError as backendError -> Some backendError.Message
+            | :? KernelCmdline.BackendError as backendError -> Some backendError.Message
             | :? Sshd.BackendError as backendError -> Some backendError.Message
             | :? Fail2Ban.BackendError as backendError -> Some backendError.Message
             | :? Users.BackendError as backendError -> Some backendError.Message
@@ -136,9 +137,12 @@ module Program =
                 |> Array.ofSeq
                 |> fun characters -> String(characters)
 
-            Console.Error.WriteLine("keroosha-iac-helper: backend error: " + sanitized)
-        | _ ->
-            Console.Error.WriteLine("keroosha-iac-helper: request failed.")
+            "keroosha-iac-helper: backend error: " + sanitized
+        | _ -> "keroosha-iac-helper: request failed."
+
+    let private reportFailure error =
+        Console.Error.WriteLine(failureMessage error)
+
     let internal serializePreStageRefusal (refusal: Firewalld.PreStageRefusal) =
         if refusal.Operation <> "apply"
            || String.IsNullOrWhiteSpace refusal.OwnerId
