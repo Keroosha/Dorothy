@@ -1980,11 +1980,17 @@ module Traefik =
         let result = run environment "systemctl" [ "is-active"; "--quiet"; ServiceName ]
         result.ExitCode = 0
 
+    let private validInvocation (id: string) =
+        id.Length = 32 && Seq.forall Uri.IsHexDigit id && id <> String('0', 32)
+
+    let private receiptBytes owner id (bytes: byte[]) =
+        Encoding.UTF8.GetBytes(String.concat "\n" [ owner; id; Convert.ToHexString(SHA256.HashData bytes) ])
+
     let private staticReceipt environment owner (bytes: byte[]) =
         showUnit environment [ "InvocationID" ]
         |> Option.bind (Map.tryFind "InvocationID")
-        |> Option.filter (fun id -> id.Length = 32 && Seq.forall Uri.IsHexDigit id && id <> String('0', 32))
-        |> Option.map (fun id -> Encoding.UTF8.GetBytes(String.concat "\n" [ owner; id; Convert.ToHexString(SHA256.HashData bytes) ]))
+        |> Option.filter validInvocation
+        |> Option.map (fun id -> receiptBytes owner id bytes)
 
     let private isEnabled (environment: HostEnvironment) : bool =
         let result = run environment "systemctl" [ "is-enabled"; "--quiet"; ServiceName ]
@@ -2012,7 +2018,7 @@ module Traefik =
         | Some values when jobFinished values ->
             match values.TryFind("ActiveState"), values.TryFind("SubState"), values.TryFind("InvocationID") with
             | Some "inactive", Some "dead", _ when mainProcessIsStopped values -> None
-            | Some "active", _, Some id when id.Length = 32 && Seq.forall Uri.IsHexDigit id && id <> String('0',32) -> Some id
+            | Some "active", _, Some id when validInvocation id -> Some id
             | _ -> fail "cannot establish a stable Traefik service invocation"
         | _ -> fail "cannot establish a settled Traefik service job"
 
@@ -5044,6 +5050,15 @@ module Traefik =
         | Some expected -> metadataMatches environment paths.StaticReceipt "file" 0o600 uid gid && readOptional environment paths.StaticReceipt = Some expected
         | None -> false
 
+    // A prior managed start can establish the rollback bytes for a fresh transaction,
+    // never the identity of a process involved in an interrupted one.
+    let internal restartReceiptDigest owner invocation hasPending bytes (receipt: byte[] option) =
+        receipt |> Option.bind (fun stored ->
+            match Encoding.UTF8.GetString(stored).Split('\n') with
+            | [| _; id; _ |] when validInvocation id && (not hasPending || id = invocation)
+                                   && stored = receiptBytes owner id bytes -> Some(sha256Bytes stored)
+            | _ -> None)
+
     let private recordManagedStart environment (paths: RuntimePaths) owner bytes invocation =
         match invocation with
         | Some expected when staticReceipt environment owner bytes = Some expected && readOptional environment (Path.Combine(paths.ConfigDir, "static.yml")) = Some bytes ->
@@ -5291,6 +5306,17 @@ module Traefik =
         validateActualOwner environment paths request.OwnerId |> ignore
         let pending = recoverPendingTransaction environment paths request.OwnerId requestElement activationTimeout
         let admitted = admissionInvocation environment
+        let restartReceipt staticData =
+            match admitted, staticData with
+            | Some invocation, Some bytes ->
+                let uid, gid = hostOwner environment
+                if metadataMatches environment paths.StaticReceipt "file" 0o600 uid gid then
+                    readOptional environment paths.StaticReceipt
+                    |> restartReceiptDigest request.OwnerId invocation hasPending bytes
+                else None
+            | _ -> None
+        let refuseRestart () =
+            fail "Apply refused: restart requires a confirmed static file. Check the receipt owner, permissions and static.yml hash; interrupted transactions also require the original invocation. Preserve pending journals and reconcile during maintenance."
         let verifyInvocation () =
             if admissionInvocation environment <> admitted then fail "service invocation changed since admission; preserving the process and files"
         if pending |> Option.exists (fun tx -> tx.WasActive <> admitted.IsSome) then
@@ -5303,8 +5329,8 @@ module Traefik =
             let observed = (readApi port).GetAwaiter().GetResult()
             if observed.IsNone then fail "Apply refused: private API unavailable at the captured admin address; verify service readiness and static configuration, then retry."
             if not (apiMatchesStatic observed previousStatic) then fail "Apply refused: static listener configuration on disk differs from the running process; preserve external changes, reconcile the file and process, then retry."
-            if previousStatic <> Some(Encoding.UTF8.GetBytes(renderStaticWithPrevious request paths "" previousStatic)) && not (attestedStatic environment paths request.OwnerId previousStatic) then
-                fail "Apply refused: restart requires a confirmed static file for this service invocation; reconcile during a maintenance window"
+            if previousStatic <> Some(Encoding.UTF8.GetBytes(renderStaticWithPrevious request paths "" previousStatic)) && (restartReceipt previousStatic).IsNone then
+                refuseRestart ()
             if disk.IsNone then fail "Apply refused: missing dynamic rollback file; restore a confirmed copy of the loaded file before retrying."
             if not (loadedRollbackGraph observed disk) then
                 fail "Apply refused: cannot establish that the dynamic rollback file represents the running graph. Preserve the external change, reconcile the file with the running configuration, then retry Apply."
@@ -5391,12 +5417,9 @@ module Traefik =
                     || udpWithdrawalRestart
                     || actualBinaryHash <> oldBinaryHash))
         let recordStart = recordManagedStart environment paths request.OwnerId
-        let previouslyAttested = wasActive && attestedStatic environment paths request.OwnerId oldStatic
-        let priorReceipt =
-            if previouslyAttested then oldStatic |> Option.bind (staticReceipt environment request.OwnerId) |> Option.map sha256Bytes
-            else None
-        if wasActive && not previouslyAttested && (restartRequired || udpWithdrawalRequiresRestart (Some dynamicData) oldDynamic oldStatic) then
-            fail "Apply refused: restart requires a confirmed static file for this service invocation. Back up configuration, reconcile its source, then stop the owned service in a maintenance window for a managed Apply."
+        let priorReceipt = restartReceipt oldStatic
+        if wasActive && priorReceipt.IsNone && (restartRequired || udpWithdrawalRequiresRestart (Some dynamicData) oldDynamic oldStatic) then
+            refuseRestart ()
         let oldCertificateFiles =
             match pending with
             | Some transaction -> Set.ofList transaction.CertificateFiles
@@ -5564,7 +5587,7 @@ module Traefik =
                                 | _ -> ()
                             | _ -> ()
                             fail "previous Traefik configuration could not be verified"
-                        if rollbackStarts && previouslyAttested then
+                        if rollbackStarts && priorReceipt.IsSome then
                             let id = rollbackJob |> Option.bind (managedJobInvocation environment) |> Option.defaultWith (fun () -> fail "rollback readiness passed but its systemd start job cannot be attributed")
                             match oldStatic with
                             | Some bytes -> recordStart bytes (Some(Encoding.UTF8.GetBytes(String.concat "\n" [ request.OwnerId; id; Convert.ToHexString(SHA256.HashData bytes) ])))

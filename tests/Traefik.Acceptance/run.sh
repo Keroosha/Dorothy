@@ -1055,10 +1055,8 @@ jq -e "$traefik_query[0].inputs | (has(\"configuration\") | not)" \
     exit 1
 }
 tx_control stale-receipt
-expect_pulumi_failure sni-proof-only legacy-reboot-refusal.log up --stack acceptance --yes --non-interactive --skip-preview --parallel 1
-grep -Fq 'restart requires a confirmed static file' "$state_dir/logs/legacy-reboot-refusal.log"
-tx_control maintenance-stop
 apply_sni_proof_only
+tx_control verify-receipt
 apply_full_configuration \
     "$state_dir/sni-proof-only-checkpoint.json" \
     "$state_dir/structured-checkpoint.json" \
@@ -1215,9 +1213,6 @@ chmod 600 "$state_dir/post-reboot-journal-window.json"
 assert_guest_secret_isolation present
 
 tx_control stale-receipt
-tx_control maintenance-stop
-run_pulumi rotate reboot-baseline-up.log up --refresh --stack acceptance --yes --non-interactive --parallel 1
-tx_control verify-receipt
 copy_to_guest "$script_dir/drift.sh" "$GUEST_ROOT/drift.sh" "$state_dir/logs/drift-script-copy.log"
 remote "chmod 700 '$GUEST_ROOT/drift.sh'; bash '$GUEST_ROOT/drift.sh' '$GUEST_ROOT'" \
     > "$state_dir/logs/drift-injection.log" 2>&1
@@ -1237,6 +1232,7 @@ done
 [[ "$drift_status" == 502 || "$drift_status" == 503 ]] || { printf 'Injected HTTP drift did not remain active after Read/refresh.\n' >&2; exit 1; }
 run_pulumi rotate drift-repair-preview.log preview --stack acceptance --diff --non-interactive --color=never
 run_pulumi rotate drift-repair-up.log up --stack acceptance --yes --non-interactive --parallel 1
+tx_control stale-receipt
 hash_after_repair=$(remote 'sha256sum /etc/keroosha-iac/traefik/dynamic/current.yml' | awk '{print $1}')
 [[ "$hash_after_repair" != "$hash_before_refresh" ]] || { printf 'Pulumi Update did not repair the owned dynamic configuration drift.\n' >&2; exit 1; }
 run_guest_client after-reboot > "$state_dir/logs/post-drift-repair-clients.log" 2>&1 || {
@@ -1293,6 +1289,7 @@ static_hash_before_udp_withdraw=$(remote 'sha256sum /etc/keroosha-iac/traefik/st
 }
 run_pulumi withdraw-udp udp-withdraw-preview.log preview --stack acceptance --diff --non-interactive --color=never
 run_pulumi withdraw-udp udp-withdraw-up.log up --stack acceptance --yes --non-interactive --parallel 1
+tx_control verify-receipt
 static_pid_after_udp_withdraw=$(remote_service_pid)
 static_hash_after_udp_withdraw=$(remote 'sha256sum /etc/keroosha-iac/traefik/static.yml' | awk '{print $1}')
 [[ "$static_pid_after_udp_withdraw" != "$static_pid_before_udp_withdraw" ]] || {
@@ -1445,6 +1442,8 @@ for witness in \
         "$state_dir/logs/$witness-copy.log"
 done
 export_checkpoint "$state_dir/before-rollback-checkpoint.json"
+remote 'systemctl restart keroosha-traefik.service'
+tx_control stale-receipt
 static_rollback_config_hash_before=$(remote 'sha256sum /etc/keroosha-iac/traefik/static.yml /etc/keroosha-iac/traefik/dynamic/current.yml' | sha256sum | awk '{print $1}')
 static_rollback_pid_before=$(remote_service_pid)
 rollback_started=$SECONDS
@@ -1505,10 +1504,9 @@ tx_control verify-receipt
 run_pulumi rotate after-rollback-managed-restore.log up --stack acceptance --yes --non-interactive --parallel 1
 remote 'systemctl restart keroosha-traefik.service'
 tx_control stale-receipt
-expect_pulumi_failure withdraw-udp external-invocation-refusal.log up --stack acceptance --yes --non-interactive --skip-preview --parallel 1
-grep -Fq 'restart requires a confirmed static file' "$state_dir/logs/external-invocation-refusal.log"
-tx_control maintenance-stop
-run_pulumi rotate external-invocation-reestablish.log up --refresh --stack acceptance --yes --non-interactive --parallel 1
+run_pulumi withdraw-udp external-invocation-withdraw.log up --stack acceptance --yes --non-interactive --parallel 1
+tx_control verify-receipt
+run_pulumi rotate external-invocation-restore.log up --stack acceptance --yes --non-interactive --parallel 1
 tx_control verify-receipt
 
 export_checkpoint "$state_dir/before-foreign-owner-delete-checkpoint.json"
