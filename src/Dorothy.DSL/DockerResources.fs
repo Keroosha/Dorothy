@@ -172,7 +172,7 @@ module internal DockerDeployment =
             match container.Restart with
             | OnFailure(Some retries) -> args.MaxRetryCount <- input retries
             | _ -> ()
-            container.Cpu |> Option.iter (fun value -> args.Cpus <- input ((float value).ToString("G", CultureInfo.InvariantCulture)))
+            container.CpuInput |> Option.iter (fun value -> args.Cpus <- input value)
             container.Memory |> Option.iter (fun value ->
                 args.Memory <- input (int value)
                 args.MemorySwap <- input (Checked.(*) (int value) 2))
