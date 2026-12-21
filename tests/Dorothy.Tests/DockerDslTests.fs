@@ -1,6 +1,7 @@
 namespace Dorothy.Tests
 
 open System
+open System.Globalization
 open System.IO
 open System.Text
 open System.Threading
@@ -21,6 +22,13 @@ module private DockerDslTestHelpers =
         container name {
             image "registry.example.test/team/service:1.2.3"
             restart unlessStopped
+        }
+
+    let withCpu limit =
+        container "api" {
+            image "registry.example.test/team/api:1.0"
+            restart unlessStopped
+            cpu limit
         }
 
     let publishedPort address hostPortNumber containerPortNumber protocol =
@@ -508,6 +516,61 @@ type DockerDslTests() =
         Assert.That(valid.NetworkMode, Is.EqualTo(Some HostNetwork))
         Assert.That(valid.Networks, Is.Empty)
         Assert.That(valid.PublishedPorts, Is.Empty)
+
+    [<TestCase(1.0, "1.0")>]
+    [<TestCase(10.0, "10.")>]
+    [<TestCase(12.0, "12.0")>]
+    [<TestCase(0.5, "0.5")>]
+    [<TestCase(10.1, "10.1")>]
+    [<TestCase(2.25, "2.25")>]
+    [<TestCase(0.025, "0.025")>]
+    [<TestCase(0.000012345, "0.000012345")>]
+    [<TestCase(0.000000011, "0.000000011")>]
+    [<TestCase(1.000000001, "1.000000001")>]
+    [<SetCulture("fr-FR")>]
+    member _.``CPU inputs match the pinned provider's readback``(value: float, expected: string) =
+        let spec = DockerDslTestHelpers.withCpu (value * 1.0<cpu>)
+        Assert.That(spec.CpuInput, Is.EqualTo(Some expected))
+        Assert.That(spec.Cpu, Is.EqualTo(Some(value * 1.0<cpu>)))
+
+    [<TestCase(0.01)>]
+    [<TestCase(0.05)>]
+    [<TestCase(10.01)>]
+    [<TestCase(0.000000001)>]
+    [<TestCase(0.0000000001)>]
+    [<TestCase(1.0000000000000002)>]
+    [<TestCase(9223372037.0)>]
+    [<TestCase(Double.MaxValue)>]
+    member _.``CPU limits that cannot round trip fail at declaration``(value: float) =
+        let error = Assert.Throws<ArgumentException>(TestDelegate(fun () ->
+            DockerDslTestHelpers.withCpu (value * 1.0<cpu>) |> ignore))
+        Assert.That(error.ParamName, Is.EqualTo "cpu")
+        Assert.That(error.Message, Does.Contain(value.ToString("R", CultureInfo.InvariantCulture)))
+        Assert.That(error.Message, Does.Contain("replaced on every deployment"))
+
+    [<Test>]
+    member _.``Accepted CPU limits preserve both the NanoCPU count and provider spelling``() =
+        let culture = CultureInfo.InvariantCulture
+        // Model the Go helper from integer NanoCPUs, independently of double formatting.
+        let readBack (nano: int64) =
+            let whole, fraction = Math.DivRem(nano, 1_000_000_000L)
+            let digits = whole.ToString(culture) + "." + fraction.ToString("D9", culture)
+            if (digits |> Seq.filter ((=) '0') |> Seq.length) = 9 then
+                let tenths = (nano + 50_000_000L) / 100_000_000L
+                (decimal tenths / 10M).ToString("F1", culture)
+            else
+                digits.TrimEnd('0')
+
+        for step in [ 1L; 10_000_000L ] do
+            for n in 1L .. 2100L do
+                let nano = n * step
+                let expected = readBack nano
+                let limit = float nano / 1e9 * 1.0<cpu>
+                if Decimal.Parse(expected, culture) * 1_000_000_000M <> decimal nano then
+                    DockerDslTestHelpers.expectArgumentException (fun () -> DockerDslTestHelpers.withCpu limit)
+                else
+                    let sent = (DockerDslTestHelpers.withCpu limit).CpuInput.Value
+                    Assert.That(sent, Is.EqualTo expected, $"NanoCPUs: {nano}")
 
     [<Test>]
     member _.``Docker quantities and retry counts must be positive and CPU finite``() =

@@ -241,6 +241,30 @@ type DockerRegistrySpec internal (
     member _.Credential = credential
     member _.CredentialKind = credentialKind
 
+module private DockerCpu =
+    let providerInput (value: float<cpu>) =
+        let culture = CultureInfo.InvariantCulture
+        // ParseCPUs multiplies the decimal spelling by 1e9 as an exact rational.
+        // Converting the double directly to decimal can hide excess precision.
+        let text = (float value).ToString("R", culture)
+        let reject () =
+            invalidArg "cpu"
+                $"The pinned Docker provider cannot read CPU limit {text} back unchanged. The container would be replaced on every deployment. Use a positive, representable whole number of NanoCPUs."
+        let mutable limit = 0M
+        if not (Decimal.TryParse(text, NumberStyles.Float, culture, &limit))
+           || limit <= 0M || limit > decimal Int64.MaxValue / 1_000_000_000M
+           || Decimal.Round(limit, 9) <> limit then
+            reject ()
+
+        // Pulumi Docker 5.2.0, upstream 1e48613: nanoInt64ToDecimalString
+        // counts *all* zeroes, including the integer part. Never round a cap away.
+        let digits = limit.ToString("F9", culture)
+        if digits.AsSpan().Count('0') = 9 then
+            if Decimal.Round(limit, 1) <> limit then reject ()
+            limit.ToString("F1", culture)
+        else
+            digits.TrimEnd('0')
+
 type DockerContainerSpec internal (
     name: string,
     image: DockerStringInput,
@@ -269,10 +293,13 @@ type DockerContainerSpec internal (
     hostContentDirectories: HostContentDirectory list,
     firewalldPolicyDependencies: FirewalldObjectSpec list
 ) =
+    let cpuInput = Option.map DockerCpu.providerInput cpu
+
     member _.Name = name
     member _.Image = image
     member _.Restart = restart
     member _.Cpu = cpu
+    member internal _.CpuInput = cpuInput
     member _.Memory = memory
     member _.Environment = environment
     member _.Command = command
@@ -857,13 +884,6 @@ type DockerContainerBuilder internal (name: string) =
             | None when runOnce.IsSome -> NoRestart
             | None -> invalidArg "container" "A Docker service container requires an explicit restart policy."
 
-        let cpu =
-            cpu
-            |> Option.map (fun value ->
-                if Double.IsNaN(float value) || Double.IsInfinity(float value) || value <= 0.0<cpu> then
-                    invalidArg "cpu" "A Docker CPU reservation must be positive and finite."
-                value)
-
         let memory =
             memory
             |> Option.map (fun value ->
@@ -1134,6 +1154,7 @@ module DockerBuilders =
     let unlessStopped = DockerRestartPolicy.UnlessStopped
     let onFailure retryCount = DockerRestartPolicy.OnFailure retryCount
 
+    /// Requires an exact positive NanoCPU limit that the pinned Docker provider can read back unchanged.
     let cpu value = DockerContainerPart.Cpu value
     let memory value = DockerContainerPart.Memory value
 

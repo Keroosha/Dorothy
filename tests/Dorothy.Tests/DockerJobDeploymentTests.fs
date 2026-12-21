@@ -47,6 +47,7 @@ module private DockerJobDeploymentValues =
         let database = container "mariadb" {
             image "mariadb:12"
             restart unlessStopped
+            cpu 1.0<cpu>
             healthcheck { healthExec [ "healthcheck.sh"; "--connect" ] }
             waitHealthy (TimeSpan.FromMinutes 1.)
         }
@@ -54,6 +55,7 @@ module private DockerJobDeploymentValues =
             image "web:1"
             command [ "--migrator" ]
             runOnce timeout
+            cpu 0.5<cpu>
             dependsOn database
             env "PUBLIC_FLAG" "1"
             env "PUBLIC_OUTPUT" (Output.Create("true"))
@@ -206,6 +208,8 @@ type DockerJobDeploymentTests() =
         Assert.That(unbox<bool> prepared.Inputs["start"], Is.False)
         Assert.That(unbox<bool> prepared.Inputs["mustRun"], Is.False)
         Assert.That(unbox<string> prepared.Inputs["restart"], Is.EqualTo("no"))
+        Assert.That(prepared.Inputs["cpus"], Is.EqualTo "0.5")
+        Assert.That(mocks.Resources["short-container-mariadb"].Inputs["cpus"], Is.EqualTo "1.0")
         Assert.That(jobOptions.ReplaceOnChanges, Is.EquivalentTo([ "*" ]))
         Assert.That(jobOptions.DeleteBeforeReplace.Value, Is.True)
         Assert.That(jobOptions.AdditionalSecretOutputs, Does.Contain("envs"))
