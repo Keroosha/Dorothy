@@ -13,7 +13,7 @@ open System.Security.Cryptography.X509Certificates
 open System.Text.Json
 open System.Text.Json.Nodes
 
-/// Bounded validation for native Traefik static configuration (v3.7.16).
+/// Bounded validation for native Traefik static configuration (v3.7.23).
 module TraefikStatic =
     /// The bounded native API inventory includes the helper's private listener.
     [<Literal>]

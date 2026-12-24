@@ -16,6 +16,7 @@
     <Compile Include="../Dorothy.DSL/FirewalldModel.fs" Link="FirewalldModel.fs" />
     <Compile Include="../Dorothy.DSL/FirewalldGateModel.fs" Link="FirewalldGateModel.fs" />
     <Compile Include="../Dorothy.DSL/TraefikPathModel.fs" Link="TraefikPathModel.fs" />
+    <Compile Include="../Dorothy.DSL/TraefikRelease.fs" Link="TraefikRelease.fs" />
     <Compile Include="FieldRuntime.fs" />
     <Compile Include="FirewalldRuntime.fs" />
     <Compile Include="FirewalldLifecycle.fs" />

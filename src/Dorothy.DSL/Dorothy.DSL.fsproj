@@ -12,6 +12,7 @@
         <Compile Include="FirewalldModel.fs" />
         <Compile Include="FirewalldGateModel.fs" />
         <Compile Include="TraefikPathModel.fs" />
+        <Compile Include="TraefikRelease.fs" />
         <Compile Include="TraefikHttpGraphModel.fs" />
         <Compile Include="TraefikStatic.fs" />
         <Compile Include="TraefikTlsSettings.fs" />

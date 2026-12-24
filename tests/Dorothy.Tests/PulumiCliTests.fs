@@ -150,6 +150,7 @@ module private PulumiCliTestData =
         let outputs = traefikInputs "http://127.0.0.1:12345" 19080 outputsSecretMap
         outputs["inSync"] <- boolValue true
         outputs["actualConfigHash"] <- textValue (String.replicate 64 "0")
+        outputs["traefikVersion"] <- textValue Dorothy.DSL.TraefikRelease.Version
         outputs["certificateFingerprints"] <- objectValue [ "example", textValue fixture.Fingerprint ]
         let urn = sprintf "urn:pulumi:%s::%s::keroosha:debian:Traefik::sandbox" project.StackName project.ProjectName
         resources.Add(resource urn "keroosha:debian:Traefik" (Some "synthetic-traefik-fixture") (Some stack) (Some provider) [] inputs outputs)

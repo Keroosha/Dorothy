@@ -155,6 +155,7 @@ module private TraefikProviderLogic =
         "adminPort": { "type": "integer" },
         "inSync": { "type": "boolean" },
         "actualConfigHash": { "type": "string" },
+        "traefikVersion": { "type": "string", "description": "The Traefik release pinned by the provider that wrote this state. A provider with another pin plans an update." },
         "tlsProbeSummary": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "Required nonnegative legacyProbesAttempted, nativeProbesAttempted, unprobedCount and opaqueRouterCount integers; truncated is 0 or 1. Native counts cover structured routes, legacy counts cover legacy routes." },
         "certificateFingerprints": { "type": "object", "additionalProperties": { "type": "string" } }
       },
@@ -164,7 +165,7 @@ module private TraefikProviderLogic =
 }"""
 
     let private declarativeProperties = [ "connection"; "entryPoints"; "resolvers"; "routers"; "certificates"; "adminPort"; "configuration" ]
-    let private outputProperties = [ "inSync"; "actualConfigHash"; "certificateFingerprints"; "tlsProbeSummary" ]
+    let private outputProperties = [ "inSync"; "actualConfigHash"; "certificateFingerprints"; "tlsProbeSummary"; "traefikVersion" ]
     let private knownProperties = Set.ofList declarativeProperties
 
     let private tryGetMap (value: PropertyValue) =
@@ -920,6 +921,7 @@ module private TraefikProviderLogic =
         let counts = ImmutableDictionary.CreateBuilder<string, PropertyValue>(StringComparer.Ordinal)
         for field in snapshot.TlsProbeSummary do counts.Add(field.Key, PropertyValue(float field.Value))
         outputs["tlsProbeSummary"] <- PropertyValue(counts.ToImmutable())
+        outputs["traefikVersion"] <- PropertyValue(TraefikRelease.Version)
         outputs
 
     let private previewValues (inputs: NormalizedInputs) =
@@ -1079,6 +1081,10 @@ module private TraefikProviderLogic =
                     elif not inSync then
                         add "inSync" "inSync" PropertyDiffKind.Update false
                 | false, _ -> invalidOp "Stored Traefik state is missing its inSync snapshot."
+                // A new pin changes no input, so without this an ordinary up would leave the old release running.
+                match request.OldOutputs.TryGetValue("traefikVersion") with
+                | true, value when tryGetString value = Some TraefikRelease.Version -> ()
+                | _ -> add "traefikVersion" "traefikVersion" PropertyDiffKind.Update false
                 diffResponse
                     (Nullable<bool>(diffs.Count > 0))
                     (List<string>(diffs))
