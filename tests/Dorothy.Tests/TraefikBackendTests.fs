@@ -146,7 +146,7 @@ type TraefikBackendTests() =
             19080
             (rawData.ToJsonString())
             "[]"
-            """{"Version":"3.7.16"}"""
+            """{"Version":"3.7.23"}"""
 
     let acceptanceFile path =
         let file = FileInfo(path)
@@ -765,7 +765,7 @@ type TraefikBackendTests() =
                 """{"entryPoints":{"keroosha-admin":{"address":"127.0.0.1:19080"},"web":{"address":"127.0.0.1:43000"},"tcp":{"address":"127.0.0.1:43001"},"udp":{"address":"127.0.0.1:43002/udp"}}}""")
         let dynamicBytes = Encoding.UTF8.GetBytes(dynamic)
         let matchesRawData candidate =
-            let api = apiConfigurationFromJson 19080 candidate endpoints """{"Version":"3.7.16"}"""
+            let api = apiConfigurationFromJson 19080 candidate endpoints """{"Version":"3.7.23"}"""
             Traefik.apiMatchesRuntime (Some api) (Some staticData) (Some dynamicBytes)
         let mutateRawData (update: JsonObject -> unit) =
             let candidate = JsonNode.Parse(rawData) :?> JsonObject
@@ -779,7 +779,7 @@ type TraefikBackendTests() =
 
         let driftedEndpoints = endpoints.Replace("127.0.0.1:43002/udp", "127.0.0.1:43003/udp", StringComparison.Ordinal)
         let wrongBind =
-            apiConfigurationFromJson 19080 rawData driftedEndpoints """{"Version":"3.7.16"}"""
+            apiConfigurationFromJson 19080 rawData driftedEndpoints """{"Version":"3.7.23"}"""
         Assert.That(Traefik.apiMatchesStatic (Some wrongBind) (Some staticData), Is.False)
 
         let wrongVersion =
@@ -829,7 +829,7 @@ type TraefikBackendTests() =
         let apiEndpoints =
             """[{"name":"keroosha-admin","address":"127.0.0.1:19080","transport":{"lifeCycle":{"graceTimeOut":"10s"},"respondingTimeouts":{"readTimeout":"1m0s","idleTimeout":"3m0s"}},"forwardedHeaders":{},"http":{"sanitizePath":true,"maxHeaderBytes":1048576},"http2":{"maxConcurrentStreams":250,"maxDecoderHeaderTableSize":4096,"maxEncoderHeaderTableSize":4096},"udp":{"timeout":"3s"}},{"name":"front","address":"127.0.0.1:43001","asDefault":true,"proxyProtocol":{"trustedIPs":["192.0.2.4/32"]},"forwardedHeaders":{"trustedIPs":["127.0.0.1/32"]},"transport":{"lifeCycle":{"graceTimeOut":"10s"},"respondingTimeouts":{"readTimeout":"1m0s","idleTimeout":"3m0s"}},"http":{"sanitizePath":true,"maxHeaderBytes":1048576},"http2":{"maxConcurrentStreams":512,"maxDecoderHeaderTableSize":4096,"maxEncoderHeaderTableSize":4096},"http3":{"advertisedPort":43001},"udp":{"timeout":"3s"}}]"""
         let api =
-            apiConfigurationFromJson 19080 "{}" apiEndpoints """{"Version":"3.7.16"}"""
+            apiConfigurationFromJson 19080 "{}" apiEndpoints """{"Version":"3.7.23"}"""
         let matches (configuration: string) =
             Traefik.apiMatchesStatic (Some api) (Some(Encoding.UTF8.GetBytes(configuration)))
 
@@ -843,6 +843,45 @@ type TraefikBackendTests() =
               staticText.Replace("\"asDefault\":true", "\"asDefault\":false", StringComparison.Ordinal) ]
         for settings in driftedSettings do
             Assert.That(matches settings, Is.False)
+
+    [<Test>]
+    member _.``static API comparison reads both the previous and the pinned release``() =
+        let staticText = """{"entryPoints":{"keroosha-admin":{"address":"127.0.0.1:19080"}}}"""
+        let matches version (http: string) =
+            let endpoints = sprintf """[{"name":"keroosha-admin","address":"127.0.0.1:19080","http":%s}]""" http
+            let api = apiConfigurationFromJson 19080 "{}" endpoints (sprintf """{"Version":"%s"}""" version)
+            Traefik.apiMatchesStatic (Some api) (Some(Encoding.UTF8.GetBytes staticText))
+        let previous = """{"sanitizePath":true,"maxHeaderBytes":1048576}"""
+        let pinned = """{"sanitizePath":true,"maxHeaderBytes":1048576,"maxHeaderValueCount":500}"""
+
+        Assert.That(matches "3.7.16" previous, Is.True, "The running release must be readable before an upgrade and after its rollback.")
+        Assert.That(matches Traefik.Version pinned, Is.True)
+        Assert.That(matches Traefik.Version (pinned.Replace("500", "100")), Is.False)
+        Assert.That(matches "3.7.15" previous, Is.False)
+
+    [<Test>]
+    member _.``Unit file selects the release whose executable must be running``() =
+        use temporary = new TemporaryDirectory("traefik-unit-release-")
+        let testPaths = { paths with UnitPath = Path.Combine(temporary.Path, "keroosha-traefik.service") }
+        let release () = Traefik.unitRelease HostEnvironment.system testPaths
+        let writeUnit version =
+            File.WriteAllText(testPaths.UnitPath, "[Service]\nExecStart=" + testPaths.ReleaseBinary version + " --configFile=" + testPaths.ConfigDir + "/static.yml\n")
+
+        Assert.That(release (), Is.EqualTo Traefik.Version)
+        writeUnit "3.7.16"
+        Assert.That(release (), Is.EqualTo "3.7.16")
+        writeUnit "3.7.15"
+        Assert.That(release (), Is.EqualTo Traefik.Version, "An unknown release is never treated as an upgrade source.")
+
+    [<Test>]
+    member _.``API comparison accepts only the default ForwardAuth response limit when none is declared``() =
+        let dynamic = """{"http":{"routers":{"keroosha-admin":{"rule":"PathPrefix(`/api`) || PathPrefix(`/dashboard`)","entryPoints":["keroosha-admin"],"service":"api@internal","priority":1000000}},"middlewares":{"auth":{"forwardAuth":{"address":"http://127.0.0.1:7001"}}}}}"""
+        let matches (limit: int) =
+            let raw = sprintf """{"routers":{"keroosha-admin@file":{"rule":"PathPrefix(`/api`) || PathPrefix(`/dashboard`)","entryPoints":["keroosha-admin"],"service":"api@internal","priority":1000000,"observability":{"accessLogs":true,"metrics":true,"tracing":true,"traceVerbosity":"minimal"},"status":"enabled"}},"services":{},"middlewares":{"auth@file":{"forwardAuth":{"address":"http://127.0.0.1:7001","maxBodySize":-1,"maxResponseBodySize":%d},"status":"enabled"}}}""" limit
+            let api = apiConfigurationFromJson 19080 raw "[]" """{"Version":"3.7.23"}"""
+            Traefik.apiMatchesDynamic (Some api) (Some(Encoding.UTF8.GetBytes dynamic))
+        Assert.That(matches -1, Is.True)
+        Assert.That(matches 1024, Is.False)
 
     [<Test>]
     member _.``UDP withdrawal restarts only when a bound listener loses its final router``() =
@@ -975,7 +1014,7 @@ type TraefikBackendTests() =
         rawData["tcpMiddlewares"] <- JsonObject()
         rawData["udpRouters"] <- JsonObject()
         rawData["udpServices"] <- JsonObject()
-        let api = apiConfigurationFromJson 19080 (rawData.ToJsonString()) "[]" """{"Version":"3.7.16"}"""
+        let api = apiConfigurationFromJson 19080 (rawData.ToJsonString()) "[]" """{"Version":"3.7.23"}"""
 
         Assert.That(Traefik.apiMatchesDynamic (Some api) (Some dynamicBytes), Is.True)
 
@@ -1403,7 +1442,7 @@ type TraefikBackendTests() =
               {"name":"t","address":"127.0.0.1:38310"}
             ]"""
         let apiFor raw =
-            apiConfigurationFromJson 19080 raw entryPoints """{"Version":"3.7.16"}"""
+            apiConfigurationFromJson 19080 raw entryPoints """{"Version":"3.7.23"}"""
         Assert.That(Traefik.loadedRollbackGraph (Some(apiFor rawData)) (Some(Encoding.UTF8.GetBytes(dynamic))), Is.False,
                     "An unmarked file without TLS cannot attest that the running process has no certificate registrations.")
         let marked = JsonNode.Parse(dynamic).AsObject()
@@ -1482,7 +1521,7 @@ type TraefikBackendTests() =
               "middlewares":{}
             }"""
         let api =
-            apiConfigurationFromJson 19080 rawData "[]" """{"Version":"3.7.16"}"""
+            apiConfigurationFromJson 19080 rawData "[]" """{"Version":"3.7.23"}"""
         Assert.That(
             Traefik.apiMatchesDynamic (Some api) (Some(Encoding.UTF8.GetBytes(dynamic))),
             Is.True)
@@ -1491,7 +1530,7 @@ type TraefikBackendTests() =
         let timed = timedServices["timed@file"] :?> JsonObject
         timed["usedBy"] <- JsonArray()
         let apiWithEmptyUsers =
-            apiConfigurationFromJson 19080 (explicitEmptyUsers.ToJsonString()) "[]" """{"Version":"3.7.16"}"""
+            apiConfigurationFromJson 19080 (explicitEmptyUsers.ToJsonString()) "[]" """{"Version":"3.7.23"}"""
         Assert.That(
             Traefik.apiMatchesDynamic (Some apiWithEmptyUsers) (Some(Encoding.UTF8.GetBytes(dynamic))),
             Is.True)
@@ -1531,7 +1570,7 @@ type TraefikBackendTests() =
               {"name":"other","address":"127.0.0.1:18082"}
             ]"""
         let matches (raw: string) =
-            let api = apiConfigurationFromJson 19080 raw entryPoints """{"Version":"3.7.16"}"""
+            let api = apiConfigurationFromJson 19080 raw entryPoints """{"Version":"3.7.23"}"""
             Traefik.apiMatchesDynamic (Some api) (Some(Encoding.UTF8.GetBytes(dynamic)))
         let mutate (update: JsonObject -> unit) =
             let candidate = JsonNode.Parse(rawData) :?> JsonObject

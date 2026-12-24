@@ -20,10 +20,12 @@ type TraefikWireTests() =
             .Add("resolvers", PropertyValue(empty)).Add("routers", PropertyValue(empty)).Add("certificates", PropertyValue(empty))
     let check inputs =
         TraefikProvider().Check(CheckRequest(urn, empty, inputs, ImmutableArray<byte>.Empty), CancellationToken.None).GetAwaiter().GetResult()
-    let diff oldInputs newInputs =
-        let outputs = oldInputs |> fun (inputs: ImmutableDictionary<string, PropertyValue>) -> inputs.Add("inSync", PropertyValue(true))
+    let diffFromOutputs outputs oldInputs newInputs =
         let request = DiffRequest(urn, "existing-id", outputs, newInputs, ImmutableArray<string>.Empty, oldInputs)
         TraefikProvider().Diff(request, CancellationToken.None).GetAwaiter().GetResult()
+    let synced (inputs: ImmutableDictionary<string, PropertyValue>) = inputs.Add("inSync", PropertyValue(true))
+    let diff oldInputs newInputs =
+        diffFromOutputs ((synced oldInputs).Add("traefikVersion", PropertyValue(TraefikRelease.Version))) oldInputs newInputs
     let configured (json: string) = legacy.Add("configuration", PropertyValue(json))
     let withRouterBackend (backend: string) =
         let tls = empty.Add("kind", PropertyValue("none")).Add("name", PropertyValue(""))
@@ -46,6 +48,14 @@ type TraefikWireTests() =
         let result = diff legacy legacy
         Assert.That(result.Changes.Value, Is.False)
         Assert.That(result.Replaces, Is.Empty)
+
+    [<Test>]
+    member _.``State from another Traefik release plans an update without a refresh``() =
+        for outputs in [ synced legacy; (synced legacy).Add("traefikVersion", PropertyValue("3.7.16")) ] do
+            let result = diffFromOutputs outputs legacy legacy
+            Assert.That(result.Changes.Value, Is.True)
+            Assert.That(result.Diffs, Is.EquivalentTo([ "traefikVersion" ]))
+            Assert.That(result.Replaces, Is.Empty)
 
     [<Test>]
     member _.``Computed native input stays unknown and secret in preview``() =

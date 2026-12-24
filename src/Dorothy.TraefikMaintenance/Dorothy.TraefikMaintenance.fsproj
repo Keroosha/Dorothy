@@ -12,6 +12,7 @@
   <ItemGroup>
     <Compile Include="../Dorothy.HostHelper/Common.fs" Link="Common.fs" />
     <Compile Include="../Dorothy.DSL/TraefikPathModel.fs" Link="TraefikPathModel.fs" />
+    <Compile Include="../Dorothy.DSL/TraefikRelease.fs" Link="TraefikRelease.fs" />
     <Compile Include="../Dorothy.DSL/TraefikHttpGraphModel.fs" Link="TraefikHttpGraphModel.fs" />
     <Compile Include="../Dorothy.DSL/TraefikStatic.fs" Link="TraefikStatic.fs" />
     <Compile Include="../Dorothy.DSL/TraefikTlsSettings.fs" Link="TraefikTlsSettings.fs" />

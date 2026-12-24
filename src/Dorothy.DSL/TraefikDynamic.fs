@@ -10,7 +10,7 @@ open System.Security.Cryptography.X509Certificates
 open System.Text.Json.Nodes
 open System.Text.RegularExpressions
 
-/// Strict validation of the supported Traefik 3.7.16 file-provider HTTP, TCP, and UDP graphs.
+/// Strict validation of the supported Traefik 3.7.23 file-provider HTTP, TCP, and UDP graphs.
 /// Unknown fields fail closed so a version bump cannot silently expand host access.
 module TraefikDynamic =
     [<RequireQualifiedAccess>]

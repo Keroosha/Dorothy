@@ -77,7 +77,7 @@ module Traefik =
         inherit Exception(message)
 
     [<Literal>]
-    let Version = "3.7.16"
+    let Version = TraefikRelease.Version
 
     [<Literal>]
     let ServiceName = "keroosha-traefik.service"
@@ -117,8 +117,21 @@ module Traefik =
 
     let private archiveChecksums =
         dict [
-            "amd64", "759a7bc0d66b74c588255ed9e41c7f9d4aba60bdb7bce9dde551b1268a55eb07"
-            "arm64", "8f9463a7dd3a618569aaa46e19500331d7374a2e6f6ee300a50df5bb49132e1a"
+            "amd64", "7e3200cbf6fc30b86cdd8eedac46f23dc042d32668c9f2688f6a27dd03a5c1e3"
+            "arm64", "f4d40ecea4060bf04e7617f12a49491e5586ec359dcf9a88cfc1acfafb4694fe"
+        ]
+
+    let private archiveSizes = dict [ "amd64", 51328869L; "arm64", 45592311L ]
+
+    /// Releases that Apply upgrades in place, with the archive checksums their release markers record.
+    /// Any other installed release is an unknown file and is refused.
+    let private upgradableReleases =
+        Map [
+            "3.7.16",
+            dict [
+                "amd64", "759a7bc0d66b74c588255ed9e41c7f9d4aba60bdb7bce9dde551b1268a55eb07"
+                "arm64", "8f9463a7dd3a618569aaa46e19500331d7374a2e6f6ee300a50df5bb49132e1a"
+            ]
         ]
 
     let private releaseUrl architecture =
@@ -141,7 +154,9 @@ module Traefik =
         member this.CertificateDir = Path.Combine(this.DynamicDir, "certificates")
         member this.RollbackPath = Path.Combine(this.ConfigDir, ".keroosha-rollback.json")
         member this.StaticReceipt = Path.Combine(this.ConfigDir, ".keroosha-static-receipt")
-        member this.BinaryPath = Path.Combine(this.InstallDir, Version, "traefik")
+        /// Releases are installed side by side, so an upgrade never touches the running binary.
+        member this.ReleaseBinary release = Path.Combine(this.InstallDir, release, "traefik")
+        member this.BinaryPath = this.ReleaseBinary Version
         member this.CredentialsPath = Path.Combine(this.ConfigDir, credentialFilename)
 
     type private Resolver =
@@ -1486,16 +1501,18 @@ module Traefik =
         ] do assertRegular environment path description |> ignore
         if configStatus = "owned" then validateOwnedConfigContents environment paths ownerId
         if installStatus = "owned" then
-            let known = set [ ".keroosha-owner"; ".keroosha-release.json"; Version ]
+            let releases = Version :: (upgradableReleases |> Map.toList |> List.map fst)
+            let known = set (".keroosha-owner" :: ".keroosha-release.json" :: releases)
             if not (Set.isEmpty (Set.difference (Set.ofArray (entries paths.InstallDir)) known)) then
                 fail "installation directory contains unknown files"
             let releasePath = Path.Combine(paths.InstallDir, ".keroosha-release.json")
             if (tryStat environment releasePath |> Option.isSome) && not (assertRegular environment releasePath "Traefik release marker") then
                 fail "Traefik release marker is unavailable"
-            let versionPath = Path.Combine(paths.InstallDir, Version)
-            if assertDirectory environment versionPath "binary directory" then
-                if not (Set.isEmpty (Set.difference (Set.ofArray (entries versionPath)) (set [ "traefik" ]))) then
-                    fail "binary directory contains unknown files"
+            for release in releases do
+                let versionPath = Path.Combine(paths.InstallDir, release)
+                if assertDirectory environment versionPath "binary directory" then
+                    if not (Set.isEmpty (Set.difference (Set.ofArray (entries versionPath)) (set [ "traefik" ]))) then
+                        fail "binary directory contains unknown files"
         if stateStatus = "owned" then validateOwnedStateContents environment paths.StateDir
         let unitData = safeUnitStatus environment paths.UnitPath ownerId
         if unitData.IsSome && configStatus <> "owned" then fail "Traefik service unit has no matching owned configuration"
@@ -1732,7 +1749,7 @@ module Traefik =
 
     let private verifyArchive arch (input: Stream) (output: FileStream) token =
         task {
-            let size = if arch = "amd64" then 51045831L else 45507286L
+            let size = archiveSizes[arch]
             use timeout = CancellationTokenSource.CreateLinkedTokenSource(token: CancellationToken)
             let! count = copyVerifiedArchive input output size archiveChecksums[arch] timeout
             if count <> size then fail "pinned archive compressed size mismatch"
@@ -1845,12 +1862,26 @@ module Traefik =
         | _ -> fail "pinned Traefik archive is invalid"
 
 
-    let private binaryVersion (environment: HostEnvironment) (binaryPath: string) : bool =
+    /// The release that the unit file on disk starts. During an upgrade this is the previous release
+    /// until the new unit is written, and again after a rollback restores the old unit.
+    let internal unitRelease (environment: HostEnvironment) (paths: RuntimePaths) : string =
+        let lines =
+            try
+                if assertRegular environment paths.UnitPath "systemd service unit" then
+                    Encoding.UTF8.GetString(readBytes environment paths.UnitPath).Split('\n')
+                else [||]
+            with _ -> [||]
+        upgradableReleases
+        |> Map.tryFindKey (fun release _ ->
+            lines |> Array.contains ("ExecStart=" + paths.ReleaseBinary release + " --configFile=" + Path.Combine(paths.ConfigDir, "static.yml")))
+        |> Option.defaultValue Version
+
+    let private binaryVersion (environment: HostEnvironment) (release: string) (binaryPath: string) : bool =
         try
             let result = run environment binaryPath [ "version" ]
             result.ExitCode = 0
             && (result.Stdout.Split('\n')
-                |> Array.exists (fun line -> Regex.IsMatch(line.TrimEnd('\r'), "^Version:\\s+" + Regex.Escape(Version) + "\\s*$", RegexOptions.CultureInvariant)))
+                |> Array.exists (fun line -> Regex.IsMatch(line.TrimEnd('\r'), "^Version:\\s+" + Regex.Escape(release) + "\\s*$", RegexOptions.CultureInvariant)))
         with _ -> false
 
 
@@ -1870,23 +1901,39 @@ module Traefik =
         createOwnedDirectory environment paths.InstallDir ownerId 0o755 (Some rootGid) |> ignore
         ensureDirectory environment (Path.GetDirectoryName(paths.BinaryPath)) 0o755 (Some rootGid)
         publishOrdinary environment paths.BinaryPath binaryHash 0o755 (Some rootGid) ignore
-            (fun stage -> if not (binaryVersion environment stage) then fail "pinned binary version did not match")
+            (fun stage -> if not (binaryVersion environment Version stage) then fail "pinned binary version did not match")
             (fun stream -> prepared.CopyTo(stream))
         writeAtomic environment (Path.Combine(paths.InstallDir, ".keroosha-release.json")) (releaseBytes ownerId architecture binaryHash) 0o644 (Some rootGid)
         true
 
-    let private pinnedReleaseMatches environment (paths: RuntimePaths) ownerId arch (hash: string option) =
+    let private installedReleaseMatches environment (paths: RuntimePaths) ownerId arch release (hash: string option) =
         try
+            let checksums = if release = Version then archiveChecksums else upgradableReleases[release]
             use doc = JsonDocument.Parse(readBytes environment (Path.Combine(paths.InstallDir, ".keroosha-release.json")))
-            let release = doc.RootElement
-            let field name expected = tryProperty release name |> Option.exists (fun v -> v.ValueKind = JsonValueKind.String && v.GetString() = expected)
+            let marker = doc.RootElement
+            let field name expected = tryProperty marker name |> Option.exists (fun v -> v.ValueKind = JsonValueKind.String && v.GetString() = expected)
             match hash with
-            | Some digest -> release.ValueKind = JsonValueKind.Object && release.EnumerateObject() |> Seq.length = 5
-                             && field "owner" (ownerDigest ownerId) && field "version" Version && field "architecture" arch
-                             && field "archiveSha256" archiveChecksums[arch] && field "binarySha256" digest
-                             && binaryVersion environment paths.BinaryPath
+            | Some digest -> marker.ValueKind = JsonValueKind.Object && marker.EnumerateObject() |> Seq.length = 5
+                             && field "owner" (ownerDigest ownerId) && field "version" release && field "architecture" arch
+                             && field "archiveSha256" checksums[arch] && field "binarySha256" digest
+                             && binaryVersion environment release (paths.ReleaseBinary release)
             | None -> false
         with _ -> false
+
+    let private pinnedReleaseMatches environment paths ownerId arch hash =
+        installedReleaseMatches environment paths ownerId arch Version hash
+
+    /// The new release already serves; a leftover directory is accepted and retried on the next Apply.
+    let private removePreviousReleases (environment: HostEnvironment) (paths: RuntimePaths) =
+        try
+            for KeyValue(release, _) in upgradableReleases do
+                let binary = paths.ReleaseBinary release
+                let directory = Path.GetDirectoryName binary
+                if assertDirectory environment directory "previous binary directory" then
+                    if assertRegular environment binary "previous Traefik binary" then File.Delete binary
+                    Directory.Delete(directory, false)
+                    fsyncDirectory paths.InstallDir
+        with _ -> ()
 
     let private ensureInstalledBinary (environment: HostEnvironment) (paths: RuntimePaths) (ownerId: string) allowReplacement prepared : bool =
         let arch = architecture ()
@@ -1923,7 +1970,7 @@ module Traefik =
                               || properties.TryFind("User") <> Some ServiceUser
                               || properties.TryFind("Group") <> Some ServiceGroup -> false
         | Some properties ->
-            let binary = paths.BinaryPath
+            let binary = paths.ReleaseBinary (unitRelease environment paths)
             let config = Path.Combine(paths.ConfigDir, "static.yml")
             let expectedExec = "path=" + binary + " ; argv[]=" + binary + " --configFile=" + config + " ;"
             let execStart = properties.TryFind("ExecStart") |> Option.defaultValue ""
@@ -2537,7 +2584,7 @@ module Traefik =
 
     type private ComparisonScope = Other | HttpService | TcpService | HttpMiddleware
 
-    // v3.7.16 pkg/config/dynamic/{middlewares,http_config,tcp_config}.go:
+    // v3.7.23 pkg/config/dynamic/{middlewares,http_config,tcp_config}.go:
     // bool + json omitempty; *bool (e.g. trustForwardHeader) preserves false.
     let private omitsFalse scope path name =
         match scope, path, name with
@@ -2579,7 +2626,7 @@ module Traefik =
             tryDurationNanoseconds (if actual.ValueKind = JsonValueKind.String then actual.GetString() else null) = Some 10000000000M
         | "passiveHealthCheck" :: "loadBalancer" :: _, "maxFailedAttempts" -> isInteger 1L
         | "mirroring" :: _, "mirrorBody" -> actual.ValueKind = JsonValueKind.True
-        | [ "forwardAuth" ], "maxBodySize" when scope = HttpMiddleware -> isInteger -1L
+        | [ "forwardAuth" ], ("maxBodySize" | "maxResponseBodySize") when scope = HttpMiddleware -> isInteger -1L
         | "mirroring" :: _, "maxBodySize" -> isInteger -1L
         | "errors" :: "failover" :: _, "maxRequestBodyBytes" -> isInteger -1L
         | "observability" :: _, _ -> false
@@ -2746,9 +2793,9 @@ module Traefik =
                             index = rule.Length
 
     /// Mirrors the pinned effective priorities used when Traefik builds HTTP/TCP handlers.
-    /// HTTP and TCP priority handling: https://github.com/traefik/traefik/blob/v3.7.16/pkg/server/router/router.go#L243-L250
-    /// TCP HostSNI catchall priority: https://github.com/traefik/traefik/blob/v3.7.16/pkg/muxer/tcp/mux.go
-    /// Effective-zero branches: https://github.com/traefik/traefik/blob/v3.7.16/pkg/server/router/tcp/manager.go#L217-L225
+    /// HTTP and TCP priority handling: https://github.com/traefik/traefik/blob/v3.7.23/pkg/server/router/router.go#L243-L250
+    /// TCP HostSNI catchall priority: https://github.com/traefik/traefik/blob/v3.7.23/pkg/muxer/tcp/mux.go
+    /// Effective-zero branches: https://github.com/traefik/traefik/blob/v3.7.23/pkg/server/router/tcp/manager.go#L222-L230
     let private effectiveRouterPriority (tcp: bool) (router: JsonElement) : int64 option =
         let rule = tryString router "rule"
         if String.IsNullOrEmpty(rule) then None
@@ -2947,7 +2994,7 @@ module Traefik =
 
     /// Mirrors the pinned PopulateUsedBy relationship index: router-level HTTP middleware occurrences only.
     /// It does not add chain-child, service-level, or TCP-router middleware users.
-    /// https://github.com/traefik/traefik/blob/v3.7.16/pkg/config/runtime/runtime.go#L128-L194
+    /// https://github.com/traefik/traefik/blob/v3.7.23/pkg/config/runtime/runtime.go#L128-L194
     let private middlewareUsers
         (expectedRouters: Map<string, JsonElement>)
         (middlewareName: string)
@@ -3125,10 +3172,10 @@ module Traefik =
         observability["traceVerbosity"] <- valueNode "traceVerbosity" (JsonValue.Create("minimal") :> JsonNode)
         projected["observability"] <- observability
 
-    /// Mirrors 3.7.16 applyModel/mergeConfiguration: entrypoint defaults, inherited middleware/TLS/observability,
+    /// Mirrors 3.7.23 applyModel/mergeConfiguration: entrypoint defaults, inherited middleware/TLS/observability,
     /// multi-entrypoint router copies, and child parentRefs are projected before rawdata comparison.
-    /// Upstream: https://github.com/traefik/traefik/blob/v3.7.16/pkg/server/aggregator.go#L20-L82
-    /// and https://github.com/traefik/traefik/blob/v3.7.16/pkg/server/aggregator.go#L348-L400
+    /// Upstream: https://github.com/traefik/traefik/blob/v3.7.23/pkg/server/aggregator.go#L20-L82
+    /// and https://github.com/traefik/traefik/blob/v3.7.23/pkg/server/aggregator.go#L352-L406
     let private projectExpectedDynamic (models: Map<string, HttpEntryPointModel>) (root: JsonElement) : JsonDocument option =
         try
             let rootNode = JsonNode.Parse(root.GetRawText()) :?> JsonObject
@@ -3435,6 +3482,8 @@ module Traefik =
                     defaultField http "encodeQuerySemicolons" (boolean false)
                     defaultField http "sanitizePath" (boolean true)
                     defaultField http "maxHeaderBytes" (integer 1048576)
+                    // Absent before 3.7.17.
+                    defaultField http "maxHeaderValueCount" (integer 500)
                     let mutable redirectionsNode = null
                     if http.TryGetPropertyValue("redirections", &redirectionsNode) then
                         match redirectionsNode with
@@ -3479,8 +3528,11 @@ module Traefik =
             | _ -> None
         with _ -> None
 
+    /// The release before an upgrade must still be readable to admit the change and to confirm its rollback.
+    /// Activation separately requires the new unit, marker and running executable.
     let private apiVersionMatches (api: ApiConfiguration) =
-        tryString api.Version "Version" = Version
+        let version = tryString api.Version "Version"
+        version = Version || (not (isNull version) && upgradableReleases.ContainsKey version)
 
     /// The entrypoint API exposes effective static listener values after Traefik applies defaults.
     let private apiStaticMatches (api: ApiConfiguration) (expectedRoot: JsonElement) : bool =
@@ -3544,7 +3596,7 @@ module Traefik =
             with _ -> false
         | _ -> false
 
-    /// Traefik 3.7.16 rawdata exposes protocol resources and references, but not root TLS options/stores or named server transports.
+    /// Traefik 3.7.23 rawdata exposes protocol resources and references, but not root TLS options/stores or named server transports.
     /// Opaque values are trusted only as a generation loaded by the private-router hash and exact managed file bytes; this is not per-field API readback.
     /// Concrete TLS behavior is separately covered by bounded handshake observations, with omitted and client-auth cases remaining unproven.
     let private apiMatchesRuntimeElements
@@ -4295,7 +4347,7 @@ module Traefik =
                 |> Seq.choose (fun name -> Map.tryFind name entryPointBinds)
                 |> Set.ofSeq
             | _ -> allBinds
-        // Pinned v3.7.16 applies an entrypoint TLS model only when a root router has no TLS object;
+        // Pinned v3.7.23 applies an entrypoint TLS model only when a root router has no TLS object;
         // it splits that router by modeled entrypoint and does not inherit entrypoints to parentRefs children.
         let httpTlsBindings (router: JsonObject) =
             let hasParents = tryNativeNodeProperty router "parentRefs" |> Option.isSome
@@ -4566,7 +4618,7 @@ module Traefik =
                 if not verifyPinnedBinary then true
                 else
                     tryString marker "binarySha256" = binarySha256 environment paths.BinaryPath
-                    && binaryVersion environment paths.BinaryPath
+                    && binaryVersion environment Version paths.BinaryPath
             let releaseMatches = releaseShapeMatches && binaryMatches
             ownerMatches <-
                 ownerStatus = "owned" && stateStatus = "owned" && installStatus = "owned"
@@ -5341,13 +5393,16 @@ module Traefik =
         let initiallyEnabled = isEnabled environment
         if initialUnit.IsNone && (initiallyActive || initiallyEnabled) then fail "Traefik service name collides with an unowned systemd unit"
         let existingOwned = configStatus = "owned" || stateStatus = "owned" || installStatus = "owned"
+        let previousRelease = unitRelease environment paths
+        let upgrading = previousRelease <> Version
         // Reject an invalid acquisition before creating a service user, owner markers or journal.
         let existingHash = if assertRegular environment paths.BinaryPath "Traefik binary" then Some(binarySha256 environment paths.BinaryPath) else None
         let mutable intendedBinary = existingHash |> Option.defaultValue ""
         use prepared =
             if not initiallyActive && existingHash.IsSome && not (pinnedReleaseMatches environment paths request.OwnerId (architecture ()) existingHash) then
                 fail "unconfirmed installed binary or release marker; reconcile before stopped staging"
-            if not initiallyActive && existingHash.IsNone then
+            // The old process keeps serving during the download.
+            if upgrading || (not initiallyActive && existingHash.IsNone) then
                 use archive = (downloadArchive (architecture ()) CancellationToken.None).GetAwaiter().GetResult()
                 let binary = createTemporaryFile ()
                 try
@@ -5404,7 +5459,12 @@ module Traefik =
             else false
         let rootUid, rootGid = hostOwner environment
         let unitChanged = oldUnitBytes <> Some currentUnitText || not (metadataMatches environment paths.UnitPath "file" 0o644 rootUid rootGid)
-        if wasActive && not (pinnedReleaseMatches environment paths request.OwnerId (architecture ()) actualBinaryHash) then
+        let runningBinaryHash =
+            if not upgrading then actualBinaryHash
+            else
+                let binary = paths.ReleaseBinary previousRelease
+                if assertRegular environment binary "previous Traefik binary" then Some(binarySha256 environment binary) else None
+        if wasActive && not (installedReleaseMatches environment paths request.OwnerId (architecture ()) previousRelease runningBinaryHash) then
             fail "Apply refused: running service binary or release marker is not confirmed; reconcile the pinned release during maintenance"
         ensureAcmeIssuerTransitionSafe environment paths oldStatic request
         let restartRequired =
@@ -5455,7 +5515,7 @@ module Traefik =
         let mutable candidateJob = None
         let mutable completedStaging = None
         try
-            binaryChanged <- ensureInstalledBinary environment paths request.OwnerId (not wasActive) (prepared,intendedBinary)
+            binaryChanged <- ensureInstalledBinary environment paths request.OwnerId (not wasActive || upgrading) (prepared,intendedBinary)
             writeCredentialFile environment paths request.Configuration
             writeCertificateFiles environment paths request serviceGroup
             confirmUnchanged ()
@@ -5494,6 +5554,7 @@ module Traefik =
                 candidateJob |> Option.iter (fun job -> recordStart staticData (receiptForJob environment request.OwnerId staticData job))
                 removePendingTransaction environment paths request.OwnerId
             try removeUnusedCertificates environment paths request with :? BackendError -> ()
+            removePreviousReleases environment paths
             result["actualConfigHash"] <- JsonValue.Create(actualConfigHash environment paths)
             result
         with error ->
@@ -5533,7 +5594,8 @@ module Traefik =
                     let rollbackUdpWithdrawal = udpWithdrawalRequiresRestart currentDynamic oldDynamic oldStatic
                     let rollbackRestartRequired =
                         restartAttempted
-                        || currentBinaryHash <> oldBinaryHash
+                        // An upgrade only adds a binary beside the running one.
+                        || (not upgrading && currentBinaryHash <> oldBinaryHash)
                         || rollbackUdpWithdrawal
                     let currentActive = isActive environment
                     if currentOwnedUnit.IsSome && currentActive && rollbackRestartRequired then
